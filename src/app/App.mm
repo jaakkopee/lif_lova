@@ -826,11 +826,6 @@ bool App::init() {
     if (!audio_.start())
         std::cerr << "[App] Audio capture unavailable (no mic/line-in?)\n";
 
-    if (!lifToneSynth_.startStream())
-        std::cerr << "[App] LIF tone synth init failed\n";
-    lifToneSynth_.setFrequencyRange(lifToneMinFreqHz_, lifToneMaxFreqHz_);
-    lifToneSynth_.setOutputVolume(lifToneVolume_);
-
     // ── Knob pickup state ────────────────────────────────────────────────
     knobLastPhys_.fill(0.5f);
 

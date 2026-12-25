@@ -50,7 +50,7 @@ This is intended for performance use rather than offline rendering.
   - image crossfade speed
   - scene crossfade speed
 - shift lock for staying in global override mode without holding Shift
-- live audio input analysis with passthrough monitoring
+- live audio input analysis (no input monitoring or passthrough)
 - feedback-based and neural-style GPU effects
 
 ## Platform

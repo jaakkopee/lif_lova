@@ -5,6 +5,7 @@
 #include <functional>
 #include <thread>
 #include <mutex>
+#include <cstdint>
 
 // ── AudioAnalyzer ─────────────────────────────────────────────────────────────
 // Captures audio from the default input device via Core Audio, computes an
@@ -41,16 +42,28 @@ public:
     float peak() const { return peak_.load(std::memory_order_relaxed); }
 
     // Smoothing factor applied to band magnitudes each frame (0 = instant, 1 = frozen).
-    float smoothing = 0.75f;
+    float smoothing = 0.55f;
 
 private:
 
-    // Ring buffer for incoming PCM (single-channel float32)
+    // Bounded single-producer/single-consumer queue keeps DSP off the audio callback.
+    static constexpr uint64_t kQueueCapacity = 8;
+    struct AudioBlock {
+        std::array<float, FFT_SIZE> samples{};
+        uint32_t count = 0;
+    };
+    std::array<AudioBlock, kQueueCapacity> pendingBlocks_{};
+    std::atomic<uint64_t> queueWrite_{0};
+    std::atomic<uint64_t> queueRead_{0};
+    std::atomic<bool> processorRunning_{false};
+    std::thread processorThread_;
+
+    // Ring buffer for incoming PCM (single-channel float32), used by the worker.
     std::vector<float> ring_;
     int ringWrite_ = 0;
-    std::mutex ringMutex_;
+    int samplesSinceFFT_ = 0;
 
-    // Double-buffer for output bands
+    // Output bands are shared with the render thread.
     mutable std::mutex outMutex_;
     std::array<float, NUM_BANDS> bands_ = {};
     std::atomic<float> rms_  {0.0f};
@@ -58,9 +71,8 @@ private:
 
     bool running_ = false;
 
-    // AVAudioEngine + AVAudioPlayerNode stored as opaque pointers (manual ARC retain)
-    void* auUnit_    = nullptr;  // AVAudioEngine
-    void* playerNode_= nullptr;  // AVAudioPlayerNode for passthrough
+    // AVAudioEngine stored as an opaque pointer (manual ARC retain).
+    void* auUnit_ = nullptr;
     float sampleRate_ = 44100.0f;
 
     // vDSP FFT state (opaque pointer to avoid header coupling)
@@ -73,4 +85,5 @@ private:
     void computeFFT(const float* samples);
     float bandMagnitude(int binLo, int binHi) const;
     void processBlock(const float* samples, int count);
+    void processQueuedBlocks();
 };

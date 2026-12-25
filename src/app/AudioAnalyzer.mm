@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <chrono>
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -14,7 +15,7 @@ static constexpr float kBandEdges[AudioAnalyzer::NUM_BANDS + 1] = {
 };
 
 static int freqToBin(float hz, float sampleRate) {
-    return static_cast<int>(hz / (sampleRate / AudioAnalyzer::FFT_SIZE));
+    return static_cast<int>(std::ceil(hz / (sampleRate / AudioAnalyzer::FFT_SIZE)));
 }
 
 // ── AudioAnalyzer ─────────────────────────────────────────────────────────────
@@ -52,99 +53,109 @@ bool AudioAnalyzer::start() {
     // Store engine – manual retain so it survives beyond ARC scope
     auUnit_ = (__bridge_retained void*)engine;
 
-    // ── Player node for passthrough to system output device ──────────────────
-    // Direct inputNode→mainMixerNode connection is unreliable when the input
-    // and output are different hardware devices (e.g. built-in mic + headphones).
-    // Instead we feed captured buffers into an AVAudioPlayerNode.
-    AVAudioPlayerNode* player = [[AVAudioPlayerNode alloc] init];
-    [engine attachNode:player];
-    [engine connect:player to:engine.mainMixerNode format:fmt];
-    playerNode_ = (__bridge_retained void*)player;
-
-    // ── Tap: mix down to mono for FFT analysis + schedule buffer for playback ─
+    // ── Tap: mix down to mono for FFT analysis ───────────────────────────────
     AudioAnalyzer* selfPtr = this;
     [inputNode installTapOnBus:0
                     bufferSize:FFT_SIZE
                         format:fmt
                          block:^(AVAudioPCMBuffer* buf, AVAudioTime* when) {
         if (!buf.floatChannelData || buf.frameLength == 0) return;
-        UInt32 nFrames   = buf.frameLength;
         UInt32 nChannels = buf.format.channelCount;
-        // Analysis: mix to mono
-        std::vector<float> mono(nFrames, 0.0f);
-        for (UInt32 c = 0; c < nChannels; ++c) {
-            const float* ch = buf.floatChannelData[c];
-            for (UInt32 f = 0; f < nFrames; ++f)
-                mono[f] += ch[f];
+        if (nChannels == 0) return;
+
+        const uint64_t write = selfPtr->queueWrite_.load(std::memory_order_relaxed);
+        const uint64_t read = selfPtr->queueRead_.load(std::memory_order_acquire);
+        if (write - read < AudioAnalyzer::kQueueCapacity) {
+            AudioBlock& block = selfPtr->pendingBlocks_[write % AudioAnalyzer::kQueueCapacity];
+            const UInt32 count = std::min(buf.frameLength,
+                                          static_cast<UInt32>(AudioAnalyzer::FFT_SIZE));
+            const UInt32 offset = buf.frameLength - count;
+            const float invChannels = 1.0f / static_cast<float>(nChannels);
+            for (UInt32 f = 0; f < count; ++f) {
+                float mono = 0.0f;
+                for (UInt32 c = 0; c < nChannels; ++c)
+                    mono += buf.floatChannelData[c][offset + f];
+                block.samples[f] = mono * invChannels;
+            }
+            block.count = count;
+            selfPtr->queueWrite_.store(write + 1, std::memory_order_release);
         }
-        float inv = 1.0f / static_cast<float>(nChannels);
-        for (float& s : mono) s *= inv;
-        selfPtr->processBlock(mono.data(), static_cast<int>(nFrames));
-        // Passthrough: schedule the original buffer on the player node
-        AVAudioPlayerNode* p = (__bridge AVAudioPlayerNode*)selfPtr->playerNode_;
-        [p scheduleBuffer:buf completionHandler:nil];
+
     }];
+
+    processorRunning_.store(true, std::memory_order_release);
+    processorThread_ = std::thread(&AudioAnalyzer::processQueuedBlocks, this);
 
     NSError* err = nil;
     if (![engine startAndReturnError:&err]) {
         std::cerr << "[Audio] AVAudioEngine start failed: "
                   << (err ? err.localizedDescription.UTF8String : "unknown") << "\n";
-        AVAudioEngine* e = (__bridge_transfer AVAudioEngine*)auUnit_;
-        (void)e;
-        auUnit_ = nullptr;
+        stop();
         return false;
     }
 
     running_ = true;
-    [player play];
-    std::cout << "[Audio] Capture + passthrough started ("
+    std::cout << "[Audio] Capture + analysis started ("
               << static_cast<int>(sampleRate_) << " Hz, "
               << fmt.channelCount << "ch)\n";
     return true;
 }
 
 void AudioAnalyzer::stop() {
-    if (!running_) return;
     running_ = false;
-    if (playerNode_) {
-        AVAudioPlayerNode* player = (__bridge_transfer AVAudioPlayerNode*)playerNode_;
-        playerNode_ = nullptr;
-        [player stop];
-    }
-    if (auUnit_) {
-        AVAudioEngine* engine = (__bridge_transfer AVAudioEngine*)auUnit_;
-        auUnit_ = nullptr;
+
+    AVAudioEngine* engine = (__bridge AVAudioEngine*)auUnit_;
+    if (engine) {
         [engine.inputNode removeTapOnBus:0];
         [engine stop];
     }
+
+    processorRunning_.store(false, std::memory_order_release);
+    if (processorThread_.joinable())
+        processorThread_.join();
+
+    if (auUnit_) {
+        AVAudioEngine* retainedEngine = (__bridge_transfer AVAudioEngine*)auUnit_;
+        auUnit_ = nullptr;
+        (void)retainedEngine;
+    }
 }
 
-// ── DSP (called from audio thread) ───────────────────────────────────────────
+// ── DSP (called from the analysis worker) ────────────────────────────────────
 
 void AudioAnalyzer::processBlock(const float* samples, int count) {
-    // Write into ring buffer
-    {
-        std::lock_guard<std::mutex> lock(ringMutex_);
-        for (int i = 0; i < count; ++i) {
-            ring_[ringWrite_] = samples[i];
-            ringWrite_ = (ringWrite_ + 1) % static_cast<int>(ring_.size());
-        }
+    for (int i = 0; i < count; ++i) {
+        ring_[ringWrite_] = samples[i];
+        ringWrite_ = (ringWrite_ + 1) % static_cast<int>(ring_.size());
     }
 
-    // Only run FFT when we have at least FFT_SIZE new samples
-    // (simple heuristic: run every callback if count >= 512)
-    if (count < 512) return;
+    samplesSinceFFT_ += count;
+    if (samplesSinceFFT_ < 512) return;
+    samplesSinceFFT_ %= 512;
 
     // Grab the most recent FFT_SIZE samples from ring
     std::array<float, FFT_SIZE> block;
-    {
-        std::lock_guard<std::mutex> lock(ringMutex_);
-        int start = (ringWrite_ - FFT_SIZE + static_cast<int>(ring_.size()))
-                    % static_cast<int>(ring_.size());
-        for (int i = 0; i < FFT_SIZE; ++i)
-            block[i] = ring_[(start + i) % static_cast<int>(ring_.size())];
-    }
+    int start = (ringWrite_ - FFT_SIZE + static_cast<int>(ring_.size()))
+                % static_cast<int>(ring_.size());
+    for (int i = 0; i < FFT_SIZE; ++i)
+        block[i] = ring_[(start + i) % static_cast<int>(ring_.size())];
     computeFFT(block.data());
+}
+
+void AudioAnalyzer::processQueuedBlocks() {
+    while (processorRunning_.load(std::memory_order_acquire) ||
+           queueRead_.load(std::memory_order_relaxed) !=
+               queueWrite_.load(std::memory_order_acquire)) {
+        const uint64_t read = queueRead_.load(std::memory_order_relaxed);
+        if (read == queueWrite_.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+
+        const AudioBlock& block = pendingBlocks_[read % kQueueCapacity];
+        processBlock(block.samples.data(), static_cast<int>(block.count));
+        queueRead_.store(read + 1, std::memory_order_release);
+    }
 }
 
 void AudioAnalyzer::computeFFT(const float* samples) {
@@ -160,6 +171,7 @@ void AudioAnalyzer::computeFFT(const float* samples) {
 
     // Compute magnitudes
     vDSP_zvmags(&spc, 1, magnitude_.data(), 1, FFT_SIZE / 2);
+    magnitude_[0] = 0.0f;
 
     // Normalise magnitudes
     float scale = 1.0f / static_cast<float>(FFT_SIZE);
@@ -180,9 +192,8 @@ void AudioAnalyzer::computeFFT(const float* samples) {
     {
         std::lock_guard<std::mutex> lock(outMutex_);
         for (int b = 0; b < NUM_BANDS; ++b) {
-            int lo = freqToBin(kBandEdges[b],     sampleRate_);
-            int hi = std::min(freqToBin(kBandEdges[b + 1], sampleRate_), FFT_SIZE / 2 - 1);
-            lo = std::max(lo, 0);
+            int lo = std::max(freqToBin(kBandEdges[b], sampleRate_), 1);
+            int hi = std::min(freqToBin(kBandEdges[b + 1], sampleRate_), FFT_SIZE / 2);
             if (lo >= hi) hi = lo + 1;
             newBands[b] = bandMagnitude(lo, hi);
         }

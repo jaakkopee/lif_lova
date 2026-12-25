@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <chrono>
+#include <cmath>
 
 namespace {
 LIFNetwork::Topology topologyFromParam(float value) {
@@ -619,6 +620,13 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
     const int fxLayerIndices[NUM_FX_LAYERS] = {1, 3, 5};
     for (int slot = 0; slot < NUM_FX_LAYERS; ++slot) {
         int li = fxLayerIndices[slot];
+        const float audioDrive = std::clamp(
+            std::max(audioRms_, audioBands_[1]) * audioGain_[slot], 0.0f, 1.0f);
+        const float shakePhase = now * 42.0f + static_cast<float>(slot) * 2.094f;
+        const float shakeOscillation = std::sin(shakePhase);
+        const float shakeX = shakeOscillation * audioDrive * 0.08f;
+        const float shakeY = std::cos(shakePhase) * audioDrive * 0.06f;
+        const float shakeRotation = shakeOscillation * audioDrive * 0.03f;
 
         // 0. Crossfade blend (optional) — blends old capture with new source frame.
         id<MTLTexture> srcTex = layerTex_[li - 1];
@@ -644,7 +652,7 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         // 1. Rotation pre-pass
         {
             ShaderParams rp{};
-            rp.float_params[0] = rotations_[slot];
+            rp.float_params[0] = rotations_[slot] + shakeRotation;
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             dispatch(enc, psoRotate_, srcTex, rotateTex_[slot], rp);
             [enc endEncoding];
@@ -652,7 +660,7 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         // 2. Zoom pre-pass (rotate output → zoom output)
         {
             ShaderParams zp{};
-            zp.float_params[0] = zooms_[slot];
+            zp.float_params[0] = zooms_[slot] * (1.0f + audioDrive * 0.08f);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             dispatch(enc, psoZoom_, rotateTex_[slot], zoomTex_[slot], zp);
             [enc endEncoding];
@@ -660,9 +668,9 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         // 3. Pan pre-pass (zoom output → pan output)
         {
             ShaderParams pp{};
-            pp.float_params[0] = panX_[slot];
-            pp.float_params[1] = panY_[slot];
-            pp.float_params[2] = zooms_[slot];
+            pp.float_params[0] = panX_[slot] + shakeX;
+            pp.float_params[1] = panY_[slot] + shakeY;
+            pp.float_params[2] = zooms_[slot] * (1.0f + audioDrive * 0.08f);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             dispatch(enc, psoPan_, zoomTex_[slot], panTex_[slot], pp);
             [enc endEncoding];
