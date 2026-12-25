@@ -1265,13 +1265,6 @@ void App::ensureSceneTransformDefaults(int idx) {
         if (s.knobs[zoomMi][evenKnob] < 0.0f)
             s.knobs[zoomMi][evenKnob] = 0.5f;
 
-        // Migration guard: older state formats can carry non-neutral zoom
-        // values without zoom version metadata. Treat those as uninitialized.
-        if (s.zoomVersion[slot] == 0)
-            s.knobs[zoomMi][evenKnob] = 0.5f;
-        if (s.zoomVersion[slot] == 0)
-            s.zoomVersion[slot] = globalZoomVersion_[slot];
-
         const int xKnob = slot * 2;
         const int yKnob = xKnob + 1;
         if (s.knobs[panMi][xKnob] < 0.0f)
@@ -1456,12 +1449,22 @@ void App::setLocalZoomNorm(int sceneIdx, int slot, float norm) {
     const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
     scenes_[sceneIdx].knobs[zoomMi][slot * 2] = norm;
     scenes_[sceneIdx].zoomVersion[slot] = globalZoomVersion_[slot];
+    if (panZoomAnimating_ && sceneIdx == currentScene_) {
+        const float zoom = std::pow(64.0f, norm - 0.5f);
+        zoomFrom_[slot] = zoom;
+        zoomTo_[slot] = zoom;
+    }
 }
 
 void App::setGlobalZoomNorm(int slot, float norm) {
     if (slot < 0 || slot >= NUM_SRC_LAYERS) return;
     globalZoomNorm_[slot] = norm;
     ++globalZoomVersion_[slot];
+    if (panZoomAnimating_) {
+        const float zoom = std::pow(64.0f, norm - 0.5f);
+        zoomFrom_[slot] = zoom;
+        zoomTo_[slot] = zoom;
+    }
 }
 
 void App::setLocalImageCrossfadeNorm(int sceneIdx, int slot, float norm) {
@@ -1824,6 +1827,16 @@ void App::onKnob(int knobIdx, float normValue, KnobMode mode) {
         return;
     }
 
+    // Local zoom must supersede any previously changed global zoom override.
+    if ((zKeyHeld_ || mode == KnobMode::ImgZoom || eff == KnobMode::ImgZoom) &&
+        knobIdx % 2 == 0 && knobIdx / 2 < NUM_SRC_LAYERS) {
+        int slot = knobIdx / 2;
+        setLocalZoomNorm(currentScene_, slot, normValue);
+        applyKnob(knobIdx, normValue, KnobMode::ImgZoom);
+        controlWin_.setKnobValue(knobIdx, static_cast<int>(normValue * 127.0f));
+        return;
+    }
+
     // F key intercept: set scene-local image-load crossfade speed for the even knob's slot.
     if (imgXfadeKeyHeld_) {
         if (knobIdx % 2 == 0 && knobIdx / 2 < NUM_SRC_LAYERS) {
@@ -1987,20 +2000,6 @@ void App::onSceneSelect(int sceneIdx) {
         const bool changed = (path != prevPath);
         if (!path.empty()) {
             if (changed) {
-                // New media should start neutral: centered, 1.0x zoom, fully visible.
-                const int rotateMi = static_cast<int>(KnobMode::ImgRotate);
-                const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
-                const int panMi = static_cast<int>(KnobMode::ImgPan);
-                const int layerMi = static_cast<int>(KnobMode::LayerLevel);
-                const int evenKnob = slot * 2;
-                scenes_[sceneIdx].knobs[rotateMi][evenKnob] = 0.0f;
-                scenes_[sceneIdx].knobs[zoomMi][evenKnob] = 0.5f;
-                scenes_[sceneIdx].knobs[panMi][evenKnob] = 0.5f;
-                scenes_[sceneIdx].knobs[panMi][evenKnob + 1] = 0.5f;
-                scenes_[sceneIdx].knobs[layerMi][evenKnob] = 1.0f;
-                scenes_[sceneIdx].zoomVersion[slot] = globalZoomVersion_[slot];
-                scenes_[sceneIdx].opacityVersion[slot] = globalOpacityVersion_[slot];
-
                 // Scene-triggered image swaps use image-load crossfade (local F or global I override).
                 compositor_.setCrossfadeSpeed(slot, 0.1f + effectiveImageCrossfadeNorm(sceneIdx, slot) * 7.9f);
                 compositor_.beginCrossfade(slot);
@@ -2147,6 +2146,8 @@ void App::onKnobDrag(int knobIdx, float normValue) {
         setLocalAudioGainNorm(currentScene_, knobIdx / 2, normValue);
     if (eff == KnobMode::ImgRotate && knobIdx % 2 == 0)
         setLocalRotationNorm(currentScene_, knobIdx / 2, normValue);
+    if (eff == KnobMode::ImgZoom && knobIdx % 2 == 0)
+        setLocalZoomNorm(currentScene_, knobIdx / 2, normValue);
     scenes_[currentScene_].knobs[mi][knobIdx] = normValue;
     if (eff == KnobMode::FxParam && (knobIdx % 2 == 1)) {
         int slot = knobIdx / 2;
@@ -2183,19 +2184,16 @@ void App::onImageSelected(int slotIdx, const std::string& path) {
 
     if (currentScene_ >= 0) {
         scenes_[currentScene_].imgPaths[slotIdx] = resolvedPath;
-        // A newly assigned media file should appear centered and visible by default.
+        // A newly assigned media file should start with neutral transforms.
         const int rotateMi = static_cast<int>(KnobMode::ImgRotate);
         const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
         const int panMi = static_cast<int>(KnobMode::ImgPan);
-        const int layerMi = static_cast<int>(KnobMode::LayerLevel);
         const int evenKnob = slotIdx * 2;
         scenes_[currentScene_].knobs[rotateMi][evenKnob] = 0.0f;
         scenes_[currentScene_].knobs[zoomMi][evenKnob] = 0.5f;
         scenes_[currentScene_].knobs[panMi][evenKnob] = 0.5f;
         scenes_[currentScene_].knobs[panMi][evenKnob + 1] = 0.5f;
-        scenes_[currentScene_].knobs[layerMi][evenKnob] = 1.0f;
         scenes_[currentScene_].zoomVersion[slotIdx] = globalZoomVersion_[slotIdx];
-        scenes_[currentScene_].opacityVersion[slotIdx] = globalOpacityVersion_[slotIdx];
 
         compositor_.setCrossfadeSpeed(slotIdx,
                                       0.1f + effectiveImageCrossfadeNorm(currentScene_, slotIdx) * 7.9f);
@@ -2216,7 +2214,6 @@ void App::onImageSelected(int slotIdx, const std::string& path) {
     applyKnob(slotIdx * 2, 0.5f, KnobMode::ImgZoom);
     applyKnob(slotIdx * 2, 0.5f, KnobMode::ImgPan);
     applyKnob(slotIdx * 2 + 1, 0.5f, KnobMode::ImgPan);
-    applyKnob(slotIdx * 2, 1.0f, KnobMode::LayerLevel);
 
     saveState();  // persist immediately — don't rely on clean exit
 }
