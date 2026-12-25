@@ -2392,7 +2392,7 @@ void App::loadState() {
                 lifMidiModeUserSet_[si] = isCustomModalScale(s.modalScale) ? 1 : 0;
             }
         }
-        if (isV11 || isV12 || isV13) {
+        if (ver >= 11) {
             const int savedPressureTargets = isV11 ? 21 : NUM_PRESSURE_TARGETS;
             for (int i = 0; i < savedPressureTargets; ++i) {
                 uint8_t e = 0;

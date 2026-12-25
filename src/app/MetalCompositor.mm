@@ -617,16 +617,19 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
     // For each FX slot (0=layer1, 1=layer3, 2=layer5):
     //   1. Rotate the source layer into rotateTex_[slot]
     //   2. Run FX pass: rotateTex_[slot] → layerTex_[fxLayerIdx]
+    float audioDrive = audioRms_;
+    for (float band : audioBands_)
+        audioDrive = std::max(audioDrive, band);
+    audioDrive = std::clamp(audioDrive, 0.0f, 1.0f);
+
     const int fxLayerIndices[NUM_FX_LAYERS] = {1, 3, 5};
     for (int slot = 0; slot < NUM_FX_LAYERS; ++slot) {
         int li = fxLayerIndices[slot];
-        const float audioDrive = std::clamp(
-            std::max(audioRms_, audioBands_[1]) * audioGain_[slot], 0.0f, 1.0f);
         const float shakePhase = now * 42.0f + static_cast<float>(slot) * 2.094f;
         const float shakeOscillation = std::sin(shakePhase);
-        const float shakeX = shakeOscillation * audioDrive * 0.08f;
-        const float shakeY = std::cos(shakePhase) * audioDrive * 0.06f;
-        const float shakeRotation = shakeOscillation * audioDrive * 0.03f;
+        const float shakeX = shakeOscillation * audioDrive * 0.16f;
+        const float shakeY = std::cos(shakePhase) * audioDrive * 0.12f;
+        const float shakeRotation = shakeOscillation * audioDrive * 0.06f;
 
         // 0. Crossfade blend (optional) — blends old capture with new source frame.
         id<MTLTexture> srcTex = layerTex_[li - 1];
@@ -660,7 +663,7 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         // 2. Zoom pre-pass (rotate output → zoom output)
         {
             ShaderParams zp{};
-            zp.float_params[0] = zooms_[slot] * (1.0f + audioDrive * 0.08f);
+            zp.float_params[0] = zooms_[slot] * (1.0f + audioDrive * 0.16f);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             dispatch(enc, psoZoom_, rotateTex_[slot], zoomTex_[slot], zp);
             [enc endEncoding];
@@ -670,7 +673,7 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
             ShaderParams pp{};
             pp.float_params[0] = panX_[slot] + shakeX;
             pp.float_params[1] = panY_[slot] + shakeY;
-            pp.float_params[2] = zooms_[slot] * (1.0f + audioDrive * 0.08f);
+            pp.float_params[2] = zooms_[slot] * (1.0f + audioDrive * 0.16f);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             dispatch(enc, psoPan_, zoomTex_[slot], panTex_[slot], pp);
             [enc endEncoding];
