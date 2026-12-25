@@ -62,7 +62,8 @@ public:
     void getLayerPan(int srcSlot, float& outOffsetX, float& outOffsetY) const;
     float getLayerZoom(int srcSlot) const;
 
-    // Set audio bands/RMS for reactive layer motion and FX shaders. Call per frame.
+    // Set audio band magnitudes (0.0-1.0 each). Call each frame from the main thread.
+    // Bands and RMS are packed into FX ShaderParams for audio-reactive kernels.
     void setAudioBands(const float* bands, int count, float rms);
     void setTransientBins(const std::array<float, LIFNetwork::NUM_TONE_BINS>& bins);
 

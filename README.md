@@ -4,7 +4,6 @@ lif_lova is a live-performance audio and MIDI generation application for music p
 
 It combines:
 
-- real-time LIF-driven tone generation
 - LIF-to-MIDI note/chord output for external instruments
 - live audio analysis (RMS + 8-band spectrum)
 - 3 source layers
@@ -125,21 +124,114 @@ The app expects that file to exist at runtime.
 
 ## Windows
 
-The application opens multiple windows:
+The application opens five windows. The control, Audio & MIDI, media picker, and
+pressure-mapping windows are placed on the primary display. The performance
+output uses the second display when available; otherwise it opens in a regular
+960x540 window.
 
-- Control window: primary display
-  - scene name
-  - mode label
-  - shift-lock indicator
-  - 6 knob widgets
-  - audio meter
-  - composite preview
-- Performance window: second display if available
-  - full performance output
-- Media picker window: primary display overlay
-  - browse stash media and assign source images
+### Control window
 
-If no second display is available, the performance output falls back to a regular window.
+The left side shows the current scene, active knob mode, MIDI CC numbers, and
+Shift Lock status. Six rotary controls are arranged in two rows of three. Drag a
+knob vertically to change it: dragging up increases its value and dragging down
+decreases it. The numeric value and the parameter name are shown below each
+knob. The right side is a live composite preview.
+
+Knobs are numbered 0–5 from left to right, top row first. Their assignments
+depend on the active mode:
+
+| Mode | Knob assignments |
+|---|---|
+| FX Param (default) | Each adjacent pair controls Param 1 and Param 2 for FX slots 0, 1, and 2: knobs 0–1, 2–3, and 4–5. |
+| Layer Opacity | Knobs 0, 2, and 4 control the opacity of FX slots 0, 1, and 2. Odd-numbered knobs are inactive. |
+| Audio Gain | Knobs 0, 2, and 4 control audio gain for FX slots 0, 1, and 2, from 0x to 8x. Odd-numbered knobs are inactive. |
+| Image Rotate | Knobs 0, 2, and 4 rotate source slots 0, 1, and 2. Odd-numbered knobs are inactive. |
+| Image Zoom | Knobs 0, 2, and 4 zoom source slots 0, 1, and 2. Odd-numbered knobs are inactive. |
+| Image Pan | Knob pairs 0–1, 2–3, and 4–5 control horizontal and vertical pan for source slots 0, 1, and 2. |
+| Image Crossfade | Knobs 0, 2, and 4 set the image-load crossfade speed for source slots 0, 1, and 2. |
+| Scene Crossfade | Knobs 0, 2, and 4 set the scene-change pan/zoom transition duration for source slots 0, 1, and 2. |
+
+The mode keys are held while adjusting knobs. Shift selects the global
+override for modes that have one. A global value takes priority until that
+scene's corresponding local value is changed again. The control window has no
+on-screen scene buttons: select scenes with MIDI notes (see [MIDI](#midi)).
+
+### Audio & MIDI window
+
+This vertically scrollable window contains:
+
+- **Pressure meter**: shows incoming channel-pressure level on MIDI channel 10.
+- **Audio Spectrum meter**: shows the eight frequency bands from the selected
+  macOS default input. The app analyzes input only; it does not monitor or play
+  the input through the system output.
+- **LIF MIDI controls**:
+  - Enable/disable LIF-to-MIDI output and view its status.
+  - Cycle the voicing style: Pop, Rock, Jazz, Blues, or Percussion.
+  - Cycle the modal scale: Ionian, Dorian, Phrygian, Lydian, Mixolydian,
+    Aeolian, Locrian, Ionian+4, Dorian+4, or Aeolian+7.
+  - Select Auto or Manual mode source. For custom modes, select a degree and
+    adjust its interval in semitones; Reset restores the built-in custom-mode
+    intervals.
+  - Set the MIDI key, tonal root, and minimum/maximum output note range.
+- **Audio Bypass**: zeros audio bands sent to visual effects and clears the
+  meter display. Audio capture continues.
+- **MIDI Settings**: expand the section to select a MIDI input and output port.
+  The app initially prefers ports whose names contain `MPD218` and `IAC Driver`
+  respectively, falling back to the first available port.
+- **Rhythm Transient Engine**:
+  - Toggle the pattern engine and cycle Divisive, Additive, and Hybrid
+    strategies.
+  - Adjust tempo by 2 BPM per button press and pattern gain by 0.05.
+  - Edit comma-separated divisive groups, additive groups, 16 step weights,
+    and 16 step lengths, then choose **Apply Rhythm Pattern**. Additive groups
+    must sum to 16; weights are in the 0–2 range and lengths in the 0.1–3 range.
+    Validation feedback appears in the Rhythm status label.
+  - View the scrolling 16-bin history, with audio bins in blue and transient
+    bins in orange.
+- **LIF Tone Synth controls**: the toggle and volume controls remain visible,
+  but synth playback is currently disabled. They do not produce audio.
+
+### Pressure Control window
+
+Each row has an enable checkbox, a signed amount slider from -1.00 to +1.00,
+and a numeric value. Enabled mappings apply incoming MIDI channel pressure on
+channel 10 to the current scene. The available targets are:
+
+- Zoom, rotation, opacity, and audio gain for each of the three slots.
+- Horizontal and vertical pan for each source slot.
+- Param 0 and Param 1 for each FX slot.
+
+Mappings are stored per scene. Enabling a mapping with an amount of zero sets
+its amount to +0.35 so that it has an immediate visible effect.
+
+### Media Picker window
+
+Use the three **Slot** buttons to choose which source slot will receive a file.
+The scrollable list shows discovered media; selecting a row loads it into the
+active slot. **Browse…** opens the native macOS picker. **Deep Scan** searches
+the configured media root recursively; the initial scan only checks its
+top-level directory. Supported file types include common still images and
+videos (`jpg`, `jpeg`, `png`, `bmp`, `tif`/`tiff`, `gif`, `webp`, `heic`,
+`mp4`, `mov`, `avi`, `mkv`, and `webm`).
+
+### Performance window
+
+This window displays the final composite without control widgets. It fills the
+second display when one is available and preserves the output aspect ratio; on
+a single-display setup it opens as a regular window.
+
+Closing the control or performance window ends the main application loop.
+Closing a companion window only closes that window.
+
+### Typical setup
+
+1. Assign an image or video to each desired source slot in the Media Picker.
+2. Choose MIDI input/output ports in **MIDI Settings**, if needed.
+3. Select a scene using a MIDI note, then adjust FX parameters with the six
+   control-window knobs or a supported MIDI controller.
+4. Set the system's default audio input in macOS to drive audio-reactive effects.
+   Use **Audio Bypass** to temporarily disable audio injection without stopping
+   capture.
 
 ## Layer Model
 
@@ -220,24 +312,35 @@ In code, scene notes start at MIDI note 36 and cover 32 scenes:
 
 ## Keyboard Controls
 
-Keyboard actions are documented in detail in [key_modifiers.md](key_modifiers.md).
+These shortcuts select the corresponding six-knob mode while held:
 
-Summary:
+| Shortcut | Knob mode |
+|---|---|
+| `R` / `Shift+R` | Local / global image rotation |
+| `Z` / `Shift+Z` | Local / global image zoom |
+| `P` | Image pan |
+| `O` / `Shift+O` | Local / global FX opacity |
+| `G` / `Shift+G` | Local / global FX audio gain |
+| `X` / `Shift+X` | Local / global image-load crossfade speed |
+| `C` / `Shift+C` | Local / global scene-change transition speed |
 
-- `R`: image rotate
-- `Z`: image zoom
-- `P`: image pan
-- `O`: local opacity
-- `Shift+O`: global opacity override
-- `G`: local audio gain
-- `Shift+G`: global audio gain override
-- `X`: local image crossfade speed
-- `Shift+X`: global image crossfade speed override
-- `C`: local scene crossfade speed
-- `Shift+C`: global scene crossfade speed override
-- `N`: LIF neuron count mode
-- `B`: audio bypass toggle
-- Shift double-press within 200 ms: toggle Shift Lock
+Double-press `Shift` within 200 ms to toggle Shift Lock. While it is on,
+Shift-based global modes work without holding Shift; the Control window shows
+the lock state.
+
+Other shortcuts are handled by the Audio & MIDI window:
+
+| Key | Action |
+|---|---|
+| `M` | Toggle LIF-to-MIDI output |
+| `B` | Toggle audio bypass |
+| `[` / `]` | Lower / raise the LIF MIDI key by one semitone |
+| `K` | Toggle the LIF tone state |
+| `-` / `=` | Lower / raise the LIF tone volume |
+
+The LIF tone toggle and volume controls currently have no audible effect
+because synth playback is disabled. See [key_modifiers.md](key_modifiers.md)
+for additional modifier details.
 
 ## State Model
 
