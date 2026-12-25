@@ -36,7 +36,7 @@ static sf::Vector2i screenOrigin(int displayIndex) {
 static sf::Vector2i screenSize(int displayIndex) {
     NSArray<NSScreen*>* screens = [NSScreen screens];
     if (displayIndex >= static_cast<int>(screens.count))
-        return {1920, 1080};
+        return {0, 0};
     NSRect frame = screens[displayIndex].frame;
     return {static_cast<int>(frame.size.width), static_cast<int>(frame.size.height)};
 }
@@ -738,7 +738,8 @@ bool App::init() {
 
     auto perf  = screenOrigin(1);   // Second display
     auto perfS = screenSize(1);
-    if (perfS.x == 0) {            // Fallback: no second screen — use a window
+    const bool hasPerfDisplay = perfS.x > 0 && perfS.y > 0;
+    if (!hasPerfDisplay) {         // Fallback: no second screen — use a window
         perf  = {ctrlS.x / 2, 50};
         perfS = {960, 540};
     }
@@ -1323,7 +1324,11 @@ void App::ensureSceneLIFDefaults(int idx) {
     SceneState& s = scenes_[idx];
     const Scene& sc = SCENES[idx];
     const auto fx = enforcedSceneFx(sc);
-    if (s.lifNeuronCount <= 0) {
+    if (s.lifNeuronCount != 512 && s.lifNeuronCount != 1024 &&
+        s.lifNeuronCount != 2048 && s.lifNeuronCount != 4096) {
+        if (s.lifNeuronCount > 0)
+            std::cerr << "[App] Invalid LIF neuron count " << s.lifNeuronCount
+                      << " in scene " << idx << "; using scene default\n";
         int lifPatchCount = 0;
         for (FxPatchId patch : fx)
             if (isLIFPatch(patch))
@@ -2484,6 +2489,7 @@ void App::loadState() {
 
 void App::uploadLayers() {
     for (int li = 0; li < NUM_LAYERS; li += 2) {
+        if (!layers_.consumePixelBufferUpdate(li)) continue;
         const uint8_t* px = layers_.pixelBuffer(li);
         if (px) compositor_.uploadLayerPixels(li, px, WORK_W, WORK_H);
     }
@@ -2500,9 +2506,12 @@ void App::syncCompositorState() {
 
 void App::processFrame() {
     static constexpr float kFrameDt = 1.0f / 60.0f;
+    static bool firstFrame = true;
+    if (firstFrame) std::cerr << "[Diag] First frame: begin update\n";
     midi_.poll();
     layers_.update(kFrameDt);
     uploadLayers();
+    if (firstFrame) std::cerr << "[Diag] First frame: layer upload complete\n";
     syncCompositorState();
     
     // Update pan/zoom animation (60 FPS = ~0.0167s per frame)
@@ -2568,7 +2577,10 @@ void App::processFrame() {
     }
 
     // GPU composite → CPU readback
-    if (compositor_.composite(compositePixels_)) {
+    if (firstFrame) std::cerr << "[Diag] First frame: Metal composite begin\n";
+    const bool hasComposite = compositor_.composite(compositePixels_);
+    if (firstFrame) std::cerr << "[Diag] First frame: Metal composite complete\n";
+    if (hasComposite) {
         // Experimental sonification: horizontal scan = time, vertical bins = pitch.
         std::array<float, 16> lifBins = {};
         const bool lifSceneActive = sceneUsesLIF(currentScene_);
@@ -2680,31 +2692,49 @@ void App::processFrame() {
             resetLifMidiState();
         }
 
+        if (firstFrame) std::cerr << "[Diag] First frame: performance present begin\n";
         perfWin_.present(compositePixels_);
+        if (firstFrame) std::cerr << "[Diag] First frame: performance present complete\n";
         compositeTex_.update(compositePixels_.data());
     } else {
         lifToneSynth_.setColumnEnergies({});
         perfWin_.clearBlack();
         resetLifMidiState();
     }
+    if (firstFrame) firstFrame = false;
 }
 
 // ── Main loop ─────────────────────────────────────────────────────────────────
 
 void App::run() {
+    bool firstLoopIteration = true;
+    std::cerr << "[Diag] Entered App::run\n";
     while (controlWin_.isOpen() && perfWin_.isOpen()) {
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: begin\n";
         if (!controlWin_.handleEvents()) break;
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: control events complete\n";
         if (!perfWin_.handleEvents())    break;
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: performance events complete\n";
         if (audioMidiWin_.isOpen()) audioMidiWin_.handleEvents();
         if (mediaPickerWin_.isOpen()) mediaPickerWin_.handleEvents();
         if (pressureWin_.isOpen()) pressureWin_.handleEvents();
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: event pump complete\n";
         controlWin_.update();
         if (audioMidiWin_.isOpen()) audioMidiWin_.update();
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: processFrame begin\n";
         processFrame();
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: processFrame complete\n";
         controlWin_.render(compositeTex_);
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: control render complete\n";
         if (audioMidiWin_.isOpen()) audioMidiWin_.render();
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: audio/MIDI render complete\n";
         if (mediaPickerWin_.isOpen()) mediaPickerWin_.render();
+        if (firstLoopIteration) std::cerr << "[Diag] First loop: media picker render complete\n";
         if (pressureWin_.isOpen()) pressureWin_.render();
+        if (firstLoopIteration) {
+            std::cerr << "[Diag] First loop: all windows rendered\n";
+            firstLoopIteration = false;
+        }
     }
     std::cerr << "[App] Shutdown requested; saving state...\n";
     saveState();

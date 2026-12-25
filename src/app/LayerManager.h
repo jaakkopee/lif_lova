@@ -28,6 +28,7 @@ public:
     // Raw RGBA8 pixel data for a given layer (width=WORK_W, height=WORK_H).
     // Returns nullptr if not loaded.
     const uint8_t* pixelBuffer(int layerIdx) const;
+    bool consumePixelBufferUpdate(int layerIdx);
 
     // State accessors / mutators
     LayerState&       state(int idx)       { return states_[idx]; }
@@ -45,6 +46,7 @@ private:
     std::array<std::unique_ptr<VideoDecoder>, NUM_SRC_LAYERS> decoders_;
     // RGBA8 pixel buffers for each layer, scaled to WORK_W x WORK_H
     std::array<std::vector<uint8_t>, NUM_LAYERS> pixels_;
+    std::array<bool, NUM_LAYERS> pixelDirty_ = {};
 
     // Decode index: src layer 0→decoder[0], 2→[1], 4→[2], 6→[3]
     static int srcSlot(int layerIdx) { return layerIdx / 2; }

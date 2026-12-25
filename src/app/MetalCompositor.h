@@ -108,6 +108,9 @@ private:
 
     // One texture per layer (RGBA16Float at WORK_W x WORK_H)
     std::array<id<MTLTexture>, NUM_LAYERS> layerTex_  = {};
+    std::array<id<MTLTexture>, NUM_LAYERS> uploadStagingTex_ = {};
+    std::array<int, NUM_LAYERS> uploadStagingWidths_ = {};
+    std::array<int, NUM_LAYERS> uploadStagingHeights_ = {};
     // Ping-pong scratch textures for FX chains
     id<MTLTexture>             scratch_[2]  = {nil, nil};
     // Final composited output texture

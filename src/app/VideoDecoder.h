@@ -24,11 +24,14 @@ public:
     // Open file. Returns false on error.
     bool open(const std::string& path, int outW, int outH);
 
-    // Decode the next frame into outRGBA (sized outW*outH*4).
+    // Decode a new frame into outRGBA (sized outW*outH*4).
+    // Cached frames leave outRGBA unchanged and report frameUpdated=false.
     // Loops back to start at EOF.
     // Returns false if no frame was available yet.
     // deltaTime: seconds elapsed since last call (used for fps-throttled sequences).
-    bool nextFrame(std::vector<uint8_t>& outRGBA, float deltaTime = 1.0f / 60.0f);
+    bool nextFrame(std::vector<uint8_t>& outRGBA,
+                   bool& frameUpdated,
+                   float deltaTime = 1.0f / 60.0f);
 
     bool isOpen() const { return fmtCtx_ != nullptr; }
 
@@ -52,9 +55,9 @@ private:
     bool seekToStart();
 
     bool isStatic_  = false;          // true after first EOF — single-frame file
-    bool hasCached_ = false;          // true once pixelCache_ holds a valid frame
-    std::vector<uint8_t> pixelCache_; // decoded RGBA pixels for static images
+    bool hasCached_ = false;          // true once at least one frame has been decoded
     std::string concatFilePath_;      // temp ffconcat file path for image sequences (deleted on close)
     float seqFps_         = 0.0f;     // fps for image sequence (0 = no throttle)
     float seqFrameAccum_  = 0.0f;     // accumulated time waiting for next frame
+    int decodedFrameCount_ = 0;
 };

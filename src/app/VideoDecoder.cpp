@@ -149,22 +149,17 @@ bool VideoDecoder::open(const std::string& path, int outW, int outH) {
     return true;
 }
 
-bool VideoDecoder::nextFrame(std::vector<uint8_t>& outRGBA, float deltaTime) {
+bool VideoDecoder::nextFrame(std::vector<uint8_t>& outRGBA, bool& frameUpdated, float deltaTime) {
+    frameUpdated = false;
     if (!fmtCtx_) return false;
 
-    // Static image: return cached pixels without re-decoding.
-    if (isStatic_ && hasCached_) {
-        outRGBA = pixelCache_;
-        return true;
-    }
+    // Static image: keep the last decoded pixels without re-decoding.
+    if (isStatic_ && hasCached_) return true;
 
     // Image sequence fps throttle: only advance when enough time has elapsed.
     if (seqFps_ > 0.0f && hasCached_) {
         seqFrameAccum_ += deltaTime;
-        if (seqFrameAccum_ < 1.0f / seqFps_) {
-            outRGBA = pixelCache_;
-            return true;
-        }
+        if (seqFrameAccum_ < 1.0f / seqFps_) return true;
         seqFrameAccum_ -= 1.0f / seqFps_;
     }
 
@@ -180,13 +175,16 @@ bool VideoDecoder::nextFrame(std::vector<uint8_t>& outRGBA, float deltaTime) {
                 if (!seekToStart()) return false;
                 continue;
             }
+            if (decodedFrameCount_ == 1 && seqFps_ == 0.0f) {
+                isStatic_ = true;
+                return true;
+            }
             // Loop all media types (videos, concat sequences, etc.) by seeking.
             if (seekToStart()) {
                 avcodec_flush_buffers(codecCtx_);
                 continue;
             }
-            // Seek failed — return last cached frame.
-            outRGBA = pixelCache_;
+            // Seek failed — keep the last cached frame.
             return true;
         }
         if (ret < 0) return false;
@@ -218,14 +216,14 @@ bool VideoDecoder::nextFrame(std::vector<uint8_t>& outRGBA, float deltaTime) {
             std::memcpy(dst, srcRow, scaledW_ * 4);
         }
 
-        // Cache for potential static re-use
-        pixelCache_ = outRGBA;
         hasCached_  = true;
+        ++decodedFrameCount_;
+        frameUpdated = true;
         return true;
     }
 
     // Gave up — return cached frame if available.
-    if (hasCached_) { outRGBA = pixelCache_; return true; }
+    if (hasCached_) return true;
     return false;
 }
 
@@ -246,7 +244,7 @@ void VideoDecoder::close() {
     streamIdx_ = -1;
     isStatic_  = false;
     hasCached_ = false;
-    pixelCache_.clear();
+    decodedFrameCount_ = 0;
     seqFps_        = 0.0f;
     seqFrameAccum_ = 0.0f;
     if (!concatFilePath_.empty()) {

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <chrono>
+#include <iostream>
 
 namespace {
 LIFNetwork::Topology topologyFromParam(float value) {
@@ -163,18 +164,27 @@ void MetalCompositor::uploadLayerPixels(int layerIdx,
                                          int width, int height) {
     assert(layerIdx >= 0 && layerIdx < NUM_LAYERS);
     id<MTLTexture> tex = layerTex_[layerIdx];
-    if (!tex) return;
+    if (!tex || !rgba || width <= 0 || height <= 0) return;
 
-    // Create (or reuse) a shared staging texture in RGBA8Unorm — same format as
-    // layerTex_, so the blit below is always valid.
-    MTLTextureDescriptor* desc =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                           width:width
-                                                          height:height
-                                                       mipmapped:NO];
-    desc.storageMode = MTLStorageModeShared;
-    desc.usage = MTLTextureUsageShaderRead;
-    id<MTLTexture> staging = [device_ newTextureWithDescriptor:desc];
+    id<MTLTexture> staging = uploadStagingTex_[layerIdx];
+    if (!staging || uploadStagingWidths_[layerIdx] != width ||
+        uploadStagingHeights_[layerIdx] != height) {
+        MTLTextureDescriptor* desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:width
+                                                              height:height
+                                                           mipmapped:NO];
+        desc.storageMode = MTLStorageModeShared;
+        desc.usage = MTLTextureUsageShaderRead;
+        staging = [device_ newTextureWithDescriptor:desc];
+        if (!staging) {
+            NSLog(@"[Metal] Cannot create upload staging texture for layer %d", layerIdx);
+            return;
+        }
+        uploadStagingTex_[layerIdx] = staging;
+        uploadStagingWidths_[layerIdx] = width;
+        uploadStagingHeights_[layerIdx] = height;
+    }
     [staging replaceRegion:MTLRegionMake2D(0, 0, width, height)
                mipmapLevel:0
                  withBytes:rgba
@@ -595,6 +605,7 @@ void MetalCompositor::runComposite(id<MTLCommandBuffer> cmd,
 // ── main composite entry ──────────────────────────────────────────────────────
 
 bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
+    static bool firstComposite = true;
     if (!device_ || !outputTex_) return false;
     float now = elapsedSeconds();
     float dt  = (lastFrameTime_ > 0.0f) ? (now - lastFrameTime_) : 0.016f;
@@ -603,13 +614,18 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
     frameTime_     = now;
 
     id<MTLCommandBuffer> cmd = [cmdQueue_ commandBuffer];
+    if (firstComposite) std::cerr << "[Diag] Metal: command buffer created\n";
 
     if (lifNetwork_ && lifDriverCount_ > 0) {
         for (int i = 0; i < lifDriverCount_; ++i) {
             const auto& driver = lifDrivers_[i];
+            if (firstComposite) std::cerr << "[Diag] Metal: LIF topology begin\n";
             lifNetwork_->setTopology(topologyFromParam(driver.topologyNorm));
+            if (firstComposite) std::cerr << "[Diag] Metal: LIF topology complete\n";
             const int srcLayer = std::clamp(driver.srcSlot, 0, NUM_SRC_LAYERS - 1) * 2;
+            if (firstComposite) std::cerr << "[Diag] Metal: LIF step begin\n";
             lifNetwork_->step(cmd, layerTex_[srcLayer], audioBands_, transientBins_, audioRms_, driver.influenceNorm, dt, now);
+            if (firstComposite) std::cerr << "[Diag] Metal: LIF step complete\n";
         }
     }
 
@@ -618,6 +634,7 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
     //   2. Run FX pass: rotateTex_[slot] → layerTex_[fxLayerIdx]
     const int fxLayerIndices[NUM_FX_LAYERS] = {1, 3, 5};
     for (int slot = 0; slot < NUM_FX_LAYERS; ++slot) {
+        if (firstComposite) std::cerr << "[Diag] Metal: FX slot " << slot << " begin\n";
         int li = fxLayerIndices[slot];
 
         // 0. Crossfade blend (optional) — blends old capture with new source frame.
@@ -669,6 +686,7 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         }
         // 4. FX pass on fully-transformed source → layerTex_[li] (always full FX)
         runFxPass(cmd, slot, panTex_[slot], layerTex_[li]);
+        if (firstComposite) std::cerr << "[Diag] Metal: FX slot " << slot << " complete\n";
         // Opacity is applied in the final composite via opacity_[li], not here.
     }
 
@@ -678,7 +696,9 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         layerTex_[3],  // FX-processed version of layer 2
         layerTex_[5],  // FX-processed version of layer 4
     };
+    if (firstComposite) std::cerr << "[Diag] Metal: final blend begin\n";
     runComposite(cmd, groups);
+    if (firstComposite) std::cerr << "[Diag] Metal: final blend complete\n";
 
     // Readback: outputTex_ is RGBA8Unorm — blit directly to the shared CPU buffer.
     id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
@@ -689,8 +709,14 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
        destinationBytesPerRow:WORK_W * 4
      destinationBytesPerImage:WORK_W * WORK_H * 4];
     [blit endEncoding];
+    if (firstComposite) std::cerr << "[Diag] Metal: readback encoded\n";
     [cmd commit];
+    if (firstComposite) std::cerr << "[Diag] Metal: GPU wait begin\n";
     [cmd waitUntilCompleted];
+    if (firstComposite) {
+        std::cerr << "[Diag] Metal: GPU wait complete\n";
+        firstComposite = false;
+    }
 
     const std::size_t byteCount = WORK_W * WORK_H * 4;
     outRGBA.resize(byteCount);

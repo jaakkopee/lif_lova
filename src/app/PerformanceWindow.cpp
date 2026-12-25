@@ -8,8 +8,8 @@ void PerformanceWindow::open(int displayX, int displayY, int width, int height) 
                                   static_cast<unsigned>(height)}),
                    "vjay_ace - Output");
     window_.setPosition({displayX, displayY});
+    // Keep pacing independent of the display swap interval during fullscreen changes.
     window_.setFramerateLimit(60);
-    window_.setVerticalSyncEnabled(true);
 
     // Pre-allocate output texture at working resolution
     if (!outputTex_.resize({WORK_W, WORK_H}))

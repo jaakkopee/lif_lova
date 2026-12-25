@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iostream>
 #include <random>
 #include <simd/simd.h>
 #include <vector>
@@ -56,7 +57,7 @@ void LIFNetwork::setTopology(Topology topology) {
 }
 
 void LIFNetwork::setNeuronCount(int neuronCount) {
-    neuronCount = std::max(64, neuronCount);
+    neuronCount = std::clamp(neuronCount, 64, 4096);
     if (neuronCount_ == neuronCount)
         return;
     neuronCount_ = neuronCount;
@@ -191,11 +192,13 @@ void LIFNetwork::step(id<MTLCommandBuffer> cmdBuffer,
                       float influence,
                       float dt,
                       float timeSeconds) {
+    static bool firstStep = true;
     if (!cmdBuffer || !sourceTex || !stateTex_ || !psoStep_ || !psoToTexture_)
         return;
 
     influence = std::clamp(influence, 0.0f, 1.0f);
     auto* input = static_cast<float*>([inputBuf_ contents]);
+    if (firstStep) std::cerr << "[Diag] LIF: input buffer ready for " << neuronCount_ << " neurons\n";
     const float influenceDrive = 0.35f + influence * 1.65f;
     for (int i = 0; i < neuronCount_; ++i) {
         int group = (i * static_cast<int>(bands.size())) / std::max(neuronCount_, 1);
@@ -207,6 +210,7 @@ void LIFNetwork::step(id<MTLCommandBuffer> cmdBuffer,
         float transientDrive = transientBins[transientGroup] * (0.55f + influence * 1.20f);
         input[i] = (bandDrive + cross + transientDrive) * influenceDrive;
     }
+    if (firstStep) std::cerr << "[Diag] LIF: CPU input prepared\n";
 
     LIFSimParams sim;
     sim.neuronCount = static_cast<uint32_t>(neuronCount_);
@@ -222,7 +226,9 @@ void LIFNetwork::step(id<MTLCommandBuffer> cmdBuffer,
     const int writeIndex = 1 - readIndex_;
 
     {
+        if (firstStep) std::cerr << "[Diag] LIF: state encoder begin\n";
         id<MTLComputeCommandEncoder> enc = [cmdBuffer computeCommandEncoder];
+        if (firstStep) std::cerr << "[Diag] LIF: state encoder created\n";
         [enc setComputePipelineState:psoStep_];
         [enc setTexture:sourceTex atIndex:0];
         [enc setBuffer:stateBuf_[readIndex_] offset:0 atIndex:0];
@@ -235,10 +241,13 @@ void LIFNetwork::step(id<MTLCommandBuffer> cmdBuffer,
         MTLSize groups = {(static_cast<NSUInteger>(neuronCount_) + threads.width - 1) / threads.width, 1, 1};
         [enc dispatchThreadgroups:groups threadsPerThreadgroup:threads];
         [enc endEncoding];
+        if (firstStep) std::cerr << "[Diag] LIF: state encoder complete\n";
     }
 
     {
+        if (firstStep) std::cerr << "[Diag] LIF: texture encoder begin\n";
         id<MTLComputeCommandEncoder> enc = [cmdBuffer computeCommandEncoder];
+        if (firstStep) std::cerr << "[Diag] LIF: texture encoder created\n";
         [enc setComputePipelineState:psoToTexture_];
         [enc setBuffer:stateBuf_[writeIndex] offset:0 atIndex:0];
         [enc setTexture:stateTex_ atIndex:0];
@@ -249,9 +258,11 @@ void LIFNetwork::step(id<MTLCommandBuffer> cmdBuffer,
                           1};
         [enc dispatchThreadgroups:groups threadsPerThreadgroup:threads];
         [enc endEncoding];
+        if (firstStep) std::cerr << "[Diag] LIF: texture encoder complete\n";
     }
 
     readIndex_ = writeIndex;
+    firstStep = false;
 }
 
 std::array<float, LIFNetwork::NUM_TONE_BINS> LIFNetwork::sampleColumn(float phase01) const {
