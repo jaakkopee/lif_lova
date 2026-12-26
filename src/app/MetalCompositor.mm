@@ -539,6 +539,21 @@ void MetalCompositor::runFxPass(id<MTLCommandBuffer> cmd,
     for (int b = 0; b < 8; ++b)
         params.float_params[8 + b] = audioBands_[b] * gain;
 
+    static std::array<float, NUM_FX_LAYERS> lastLifTraceTime = {-1.0f, -1.0f, -1.0f};
+    if (mediaTraceEnabled() && isLIFPatch(patch) &&
+        (lastLifTraceTime[fxSlot] < 0.0f || t - lastLifTraceTime[fxSlot] >= 1.0f)) {
+        std::cerr << "[MediaTrace] lif-fx scene=" << mediaTraceScene_
+                  << " fxSlot=" << fxSlot
+                  << " patch=" << fxPatchName(patch)
+                  << " influenceParam=" << p0
+                  << " driverCount=" << lifDriverCount_
+                  << " networkAvailable=" << (lifNetwork_ != nullptr)
+                  << " stateTextureAvailable=" << (lifNetwork_ && lifNetwork_->stateTexture() != nil)
+                  << " pipelineAvailable=" << (pso != nil)
+                  << " layerOpacity=" << opacity_[fxSlot * 2 + 1] << "\n";
+        lastLifTraceTime[fxSlot] = t;
+    }
+
     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
     if (patch == FxPatchId::FeedbackZoom && feedbackTex_[fxSlot]) {
         id<MTLTexture> feedbackInput = feedbackPrimed_[fxSlot] ? feedbackTex_[fxSlot] : src;
@@ -552,17 +567,24 @@ void MetalCompositor::runFxPass(id<MTLCommandBuffer> cmd,
                           (WORK_H + threads.height - 1) / threads.height,
                           1};
         [enc dispatchThreadgroups:groups threadsPerThreadgroup:threads];
-    } else if (isLIFPatch(patch) && lifNetwork_ && lifNetwork_->stateTexture()) {
-        [enc setComputePipelineState:pso];
-        [enc setTexture:src atIndex:0];
-        [enc setTexture:dst atIndex:1];
-        [enc setTexture:lifNetwork_->stateTexture() atIndex:2];
-        [enc setBytes:&params length:sizeof(params) atIndex:0];
-        MTLSize threads = {pso.threadExecutionWidth, 8, 1};
-        MTLSize groups = {(WORK_W + threads.width - 1) / threads.width,
-                          (WORK_H + threads.height - 1) / threads.height,
-                          1};
-        [enc dispatchThreadgroups:groups threadsPerThreadgroup:threads];
+    } else if (isLIFPatch(patch)) {
+        if (lifNetwork_ && lifNetwork_->stateTexture() && pso) {
+            [enc setComputePipelineState:pso];
+            [enc setTexture:src atIndex:0];
+            [enc setTexture:dst atIndex:1];
+            [enc setTexture:lifNetwork_->stateTexture() atIndex:2];
+            [enc setBytes:&params length:sizeof(params) atIndex:0];
+            MTLSize threads = {pso.threadExecutionWidth, 8, 1};
+            MTLSize groups = {(WORK_W + threads.width - 1) / threads.width,
+                              (WORK_H + threads.height - 1) / threads.height,
+                              1};
+            [enc dispatchThreadgroups:groups threadsPerThreadgroup:threads];
+        } else {
+            NSLog(@"[Metal] LIF FX slot %d unavailable (network=%d stateTexture=%d pipeline=%d); using passthrough",
+                  fxSlot, lifNetwork_ != nullptr,
+                  lifNetwork_ && lifNetwork_->stateTexture() != nil, pso != nil);
+            dispatch(enc, psoPassthrough_, src, dst, params);
+        }
     } else {
         dispatch(enc, pso, src, dst, params);
     }
@@ -638,6 +660,22 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
     dt = std::min(dt, 0.1f); // clamp to avoid large jumps after pauses
     lastFrameTime_ = now;
     frameTime_     = now;
+
+    bool captureLifPixels =
+        mediaTraceEnabled() &&
+        isLIFPatch(patches_[NUM_FX_LAYERS - 1]) &&
+        (mediaTraceLastLifPixelTime_ < 0.0f || now - mediaTraceLastLifPixelTime_ >= 1.0f);
+    if (captureLifPixels && (!lifTraceInputBuf_ || !lifTraceOutputBuf_)) {
+        const NSUInteger traceBytes = WORK_W * WORK_H * 4;
+        lifTraceInputBuf_ = [device_ newBufferWithLength:traceBytes
+                                                  options:MTLResourceStorageModeShared];
+        lifTraceOutputBuf_ = [device_ newBufferWithLength:traceBytes
+                                                   options:MTLResourceStorageModeShared];
+        if (!lifTraceInputBuf_ || !lifTraceOutputBuf_) {
+            NSLog(@"[MediaTrace] Could not allocate LIF pixel comparison buffers");
+            captureLifPixels = false;
+        }
+    }
 
     id<MTLCommandBuffer> cmd = [cmdQueue_ commandBuffer];
     if (firstComposite) std::cerr << "[Diag] Metal: command buffer created\n";
@@ -729,6 +767,23 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
         }
         // 4. FX pass on fully-transformed source → layerTex_[li] (always full FX)
         runFxPass(cmd, slot, panTex_[slot], layerTex_[li]);
+        if (captureLifPixels && slot == NUM_FX_LAYERS - 1) {
+            id<MTLBlitCommandEncoder> traceBlit = [cmd blitCommandEncoder];
+            [traceBlit copyFromTexture:panTex_[slot] sourceSlice:0 sourceLevel:0
+                          sourceOrigin:MTLOriginMake(0, 0, 0)
+                            sourceSize:MTLSizeMake(WORK_W, WORK_H, 1)
+                               toBuffer:lifTraceInputBuf_ destinationOffset:0
+                     destinationBytesPerRow:WORK_W * 4
+                   destinationBytesPerImage:WORK_W * WORK_H * 4];
+            [traceBlit copyFromTexture:layerTex_[li] sourceSlice:0 sourceLevel:0
+                          sourceOrigin:MTLOriginMake(0, 0, 0)
+                            sourceSize:MTLSizeMake(WORK_W, WORK_H, 1)
+                               toBuffer:lifTraceOutputBuf_ destinationOffset:0
+                     destinationBytesPerRow:WORK_W * 4
+                   destinationBytesPerImage:WORK_W * WORK_H * 4];
+            [traceBlit endEncoding];
+            mediaTraceLastLifPixelTime_ = now;
+        }
         if (firstComposite) std::cerr << "[Diag] Metal: FX slot " << slot << " complete\n";
         // Opacity is applied in the final composite via opacity_[li], not here.
     }
@@ -756,6 +811,42 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
     [cmd commit];
     if (firstComposite) std::cerr << "[Diag] Metal: GPU wait begin\n";
     [cmd waitUntilCompleted];
+    if (cmd.status == MTLCommandBufferStatusError)
+        NSLog(@"[Metal] Composite command buffer failed: %@", cmd.error.localizedDescription);
+    if (captureLifPixels && cmd.status == MTLCommandBufferStatusCompleted) {
+        const auto* input = static_cast<const uint8_t*>(lifTraceInputBuf_.contents);
+        const auto* output = static_cast<const uint8_t*>(lifTraceOutputBuf_.contents);
+        const std::size_t pixelCount = static_cast<std::size_t>(WORK_W) * WORK_H;
+        uint64_t totalDifference = 0;
+        uint64_t inputAlpha = 0;
+        uint64_t outputAlpha = 0;
+        std::size_t changedPixels = 0;
+        int maxDifference = 0;
+        for (std::size_t pixel = 0; pixel < pixelCount; ++pixel) {
+            int pixelDifference = 0;
+            for (int channel = 0; channel < 3; ++channel) {
+                const int difference = std::abs(
+                    static_cast<int>(input[pixel * 4 + channel]) -
+                    static_cast<int>(output[pixel * 4 + channel]));
+                totalDifference += static_cast<uint64_t>(difference);
+                pixelDifference = std::max(pixelDifference, difference);
+            }
+            if (pixelDifference > 1)
+                ++changedPixels;
+            maxDifference = std::max(maxDifference, pixelDifference);
+            inputAlpha += input[pixel * 4 + 3];
+            outputAlpha += output[pixel * 4 + 3];
+        }
+        std::cerr << "[MediaTrace] lif-pixel-diff scene=" << mediaTraceScene_
+                  << " meanAbsRGB="
+                  << static_cast<double>(totalDifference) / (pixelCount * 3.0 * 255.0)
+                  << " changedPixelPct="
+                  << (100.0 * static_cast<double>(changedPixels) / pixelCount)
+                  << " maxAbsChannel=" << maxDifference
+                  << " inputMeanAlpha=" << static_cast<double>(inputAlpha) / (pixelCount * 255.0)
+                  << " outputMeanAlpha=" << static_cast<double>(outputAlpha) / (pixelCount * 255.0)
+                  << "\n";
+    }
     if (firstComposite) {
         std::cerr << "[Diag] Metal: GPU wait complete\n";
         firstComposite = false;

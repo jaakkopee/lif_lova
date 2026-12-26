@@ -119,6 +119,8 @@ private:
     id<MTLTexture>             outputTex_   = nil;
     // Readback buffer (CPU-accessible)
     id<MTLBuffer>              readbackBuf_ = nil;
+    id<MTLBuffer>              lifTraceInputBuf_ = nil;
+    id<MTLBuffer>              lifTraceOutputBuf_ = nil;
 
     // PSO cache — keyed by FxPatchId
     id<MTLComputePipelineState> psoComposite_    = nil;
@@ -180,6 +182,7 @@ private:
     std::string                 mediaTracePath_;
     float                       mediaTraceLastLogTime_ = -1.0f;
     float                       mediaTraceLastProgress_ = -1.0f;
+    float                       mediaTraceLastLifPixelTime_ = -1.0f;
     float                       lastFrameTime_ = 0.0f;
 
     std::array<float, NUM_LAYERS>          opacity_  = {1,1,1,1,1,1};

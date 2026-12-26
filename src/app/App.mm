@@ -1399,6 +1399,10 @@ void App::setLocalLayerOpacityNorm(int sceneIdx, int slot, float norm) {
     scenes_[sceneIdx].knobs[layerMi][slot * 2] = norm;
     scenes_[sceneIdx].opacityVersion[slot] = globalOpacityVersion_[slot];
     scenes_[sceneIdx].opacityInitialized[slot] = 1;
+    if (panZoomAnimating_ && sceneIdx == currentScene_) {
+        opacityFrom_[slot] = norm;
+        opacityTo_[slot] = norm;
+    }
     if (mediaTraceEnabled())
         std::cerr << "[MediaTrace] opacity-write scope=scene scene=" << sceneIdx
                   << " fxSlot=" << slot << " norm=" << norm << "\n";
@@ -1408,6 +1412,10 @@ void App::setGlobalLayerOpacityNorm(int slot, float norm) {
     if (slot < 0 || slot >= NUM_FX_LAYERS) return;
     globalOpacityNorm_[slot] = norm;
     ++globalOpacityVersion_[slot];
+    if (panZoomAnimating_) {
+        opacityFrom_[slot] = norm;
+        opacityTo_[slot] = norm;
+    }
     if (mediaTraceEnabled())
         std::cerr << "[MediaTrace] opacity-write scope=global fxSlot=" << slot
                   << " norm=" << norm << "\n";
@@ -2513,6 +2521,8 @@ void App::loadState() {
         else
             std::cerr << "[App] Ignoring out-of-range savedScene=" << savedScene << "\n";
     }
+    if (currentScene_ >= 0)
+        compositor_.setMediaTraceScene(currentScene_);
 
     // Per-scene modal scale is now loaded with each scene (see above)
 
@@ -2642,6 +2652,20 @@ void App::processFrame() {
             const float influence = (p0Stored >= 0.0f) ? p0Stored : sc.params[slot][0];
             const float topology = (p1Stored >= 0.0f) ? p1Stored : sc.params[slot][1];
             drivers.push_back({slot, influence, topology});
+        }
+        static int lastMediaTraceLifScene = -1;
+        if (mediaTraceEnabled() && currentScene_ != lastMediaTraceLifScene) {
+            std::cerr << "[MediaTrace] lif-drivers scene=" << currentScene_
+                      << " count=" << drivers.size() << "\n";
+            for (const auto& driver : drivers) {
+                std::cerr << "[MediaTrace] lif-driver scene=" << currentScene_
+                          << " fxSlot=" << driver.srcSlot
+                          << " sourceSlot=" << driver.srcSlot
+                          << " patch=" << fxPatchName(sc.fx[driver.srcSlot])
+                          << " influence=" << driver.influenceNorm
+                          << " topology=" << driver.topologyNorm << "\n";
+            }
+            lastMediaTraceLifScene = currentScene_;
         }
         compositor_.setLIFDrivers(drivers);
     } else {

@@ -64,7 +64,8 @@ during later interaction is unconfirmed.
 - Scene opacity initialization is now tracked separately and persisted in
   state version 18, so valid local opacity values are not mistaken for
   uninitialized defaults. Pan/zoom transitions target the effective per-scene
-  values.
+  values, and a manual local/global opacity edit now takes control of its
+  layer's ramp instead of being overwritten by the in-progress transition.
 
 ## Validation
 
