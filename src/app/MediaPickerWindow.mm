@@ -5,12 +5,21 @@
 #include <iostream>
 #include <cstdio>
 #include <unordered_set>
+#include <cstdlib>
 
 namespace fs = std::filesystem;
 
 namespace {
 constexpr std::size_t kMaxScannedEntriesPerRoot = 50000;
 constexpr std::size_t kMaxMediaFilesListed = 1200;
+
+bool mediaPickerTraceEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("LIF_MEDIA_TRACE");
+        return value && value[0] == '1';
+    }();
+    return enabled;
+}
 }
 
 // Image/video extensions considered valid media
@@ -106,7 +115,14 @@ void MediaPickerWindow::buildGui(int width, int height) {
                 rebuildFileList();
             }
             const int slot = activeSlot_;
+            if (mediaPickerTraceEnabled())
+                std::cerr << "[MediaTrace] picker-browse-click sourceSlot=" << slot
+                          << " path=\"" << picked << "\" callbackAvailable="
+                          << static_cast<bool>(onFileSelected) << "\n";
             const bool assigned = onFileSelected && onFileSelected(slot, picked);
+            if (mediaPickerTraceEnabled())
+                std::cerr << "[MediaTrace] picker-browse-result sourceSlot=" << slot
+                          << " accepted=" << assigned << "\n";
             if (assigned) {
                 fs::path p(picked);
                 slotButtons_[slot]->setText(
@@ -135,6 +151,8 @@ void MediaPickerWindow::buildGui(int width, int height) {
 
 void MediaPickerWindow::selectSlot(int idx) {
     activeSlot_ = idx;
+    if (mediaPickerTraceEnabled())
+        std::cerr << "[MediaTrace] picker-active-slot sourceSlot=" << idx << "\n";
     slotLabel_->setText("Active slot: " + std::to_string(idx + 1)
                         + "  (will receive next file pick)");
     for (int i = 0; i < NUM_SRC_LAYERS; ++i) {
@@ -246,7 +264,14 @@ void MediaPickerWindow::rebuildFileList() {
         // Capture by value
         row->onPress([this, path]{
             const int slot = activeSlot_;
+            if (mediaPickerTraceEnabled())
+                std::cerr << "[MediaTrace] picker-file-click sourceSlot=" << slot
+                          << " path=\"" << path << "\" callbackAvailable="
+                          << static_cast<bool>(onFileSelected) << "\n";
             const bool assigned = onFileSelected && onFileSelected(slot, path);
+            if (mediaPickerTraceEnabled())
+                std::cerr << "[MediaTrace] picker-file-result sourceSlot=" << slot
+                          << " accepted=" << assigned << "\n";
             if (assigned) {
                 fs::path p(path);
                 slotButtons_[slot]->setText(
