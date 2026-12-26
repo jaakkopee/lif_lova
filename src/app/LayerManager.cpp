@@ -1,7 +1,17 @@
 #include "LayerManager.h"
 #include "VideoDecoder.h"
+#include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
+#include <utility>
+
+namespace {
+bool mediaTraceEnabled() {
+    const char* value = std::getenv("LIF_MEDIA_TRACE");
+    return value && std::string(value) == "1";
+}
+}
 
 LayerManager::LayerManager() {
     for (auto& buf : pixels_)
@@ -12,22 +22,52 @@ LayerManager::LayerManager() {
 
 LayerManager::~LayerManager() = default;
 
-bool LayerManager::loadMedia(int layerIdx, const std::string& path) {
+bool LayerManager::loadMedia(int layerIdx, const std::string& path, int sceneIndex) {
     assert(isSrcLayer(layerIdx));
-    states_[layerIdx].mediaPath = path;
     int slot = srcSlot(layerIdx);
 
-    decoders_[slot] = std::make_unique<VideoDecoder>();
-    if (!decoders_[slot]->open(path, WORK_W, WORK_H)) {
+    auto decoder = std::make_unique<VideoDecoder>();
+    if (!decoder->open(path, WORK_W, WORK_H)) {
         std::cerr << "[LayerManager] Failed to open: " << path << "\n";
-        decoders_[slot].reset();
+        if (mediaTraceEnabled()) {
+            std::cerr << "[MediaTrace] first-frame scene=" << sceneIndex
+                      << " sourceSlot=" << slot << " layer=" << layerIdx
+                      << " path=\"" << path << "\" decoderResult=0"
+                      << " frameUpdated=0 bufferBytes=0\n";
+        }
         return false;
     }
-    // Decode first frame immediately so display shows something right away
+
+    std::vector<uint8_t> decodedPixels;
     bool frameUpdated = false;
-    decoders_[slot]->nextFrame(pixels_[layerIdx], frameUpdated);
-    pixelDirty_[layerIdx] = pixelDirty_[layerIdx] || frameUpdated;
+    const bool firstFrameOk = decoder->nextFrame(decodedPixels, frameUpdated);
+    if (mediaTraceEnabled()) {
+        std::cerr << "[MediaTrace] first-frame scene=" << sceneIndex
+                  << " sourceSlot=" << slot << " layer=" << layerIdx
+                  << " path=\"" << path << "\" decoderResult=" << firstFrameOk
+                  << " frameUpdated=" << frameUpdated
+                  << " bufferBytes=" << decodedPixels.size() << "\n";
+    }
+    if (!firstFrameOk || !frameUpdated ||
+        decodedPixels.size() != static_cast<std::size_t>(WORK_W) * WORK_H * 4) {
+        std::cerr << "[LayerManager] No valid first frame: " << path << "\n";
+        return false;
+    }
+
+    states_[layerIdx].mediaPath = path;
+    decoders_[slot] = std::move(decoder);
+    pixels_[layerIdx] = std::move(decodedPixels);
+    pixelDirty_[layerIdx] = true;
     return true;
+}
+
+void LayerManager::clearMedia(int layerIdx) {
+    assert(isSrcLayer(layerIdx));
+    const int slot = srcSlot(layerIdx);
+    decoders_[slot].reset();
+    states_[layerIdx].mediaPath.clear();
+    std::fill(pixels_[layerIdx].begin(), pixels_[layerIdx].end(), 0);
+    pixelDirty_[layerIdx] = true;
 }
 
 void LayerManager::update(float deltaTime) {

@@ -4,6 +4,7 @@
 #include <fstream>
 #include <csignal>
 #include <filesystem>
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cctype>
@@ -100,6 +101,11 @@ static std::string resolveMediaPathForLoad(const std::string& originalPath) {
         return fallback.string();
 
     return originalPath;
+}
+
+static bool mediaTraceEnabled() {
+    const char* value = std::getenv("LIF_MEDIA_TRACE");
+    return value && std::string(value) == "1";
 }
 
 static int findPortIndexByNameContains(const std::vector<std::string>& names,
@@ -1119,7 +1125,7 @@ void App::wireCallbacks() {
         std::cout << "[LIF Tone] range=" << lifToneMinFreqHz_ << "-" << lifToneMaxFreqHz_ << " Hz" << std::endl;
     };
     mediaPickerWin_.onFileSelected = [this](int slot, const std::string& path){
-        onImageSelected(slot, path);
+        return onImageSelected(slot, path);
     };
 
     // Keyboard shortcut: M key toggles LIF MIDI output
@@ -1286,11 +1292,13 @@ void App::ensureSceneOpacityDefaults(int idx) {
         if (s.knobs[layerMi][knob] < 0.0f)
             s.knobs[layerMi][knob] = defaultOpacity;
 
-        // Migration guard: older state payloads can contain 0.0 opacities for
-        // untouched scenes, which makes media appear to "not load". For non-fade
-        // scenes, treat version-0 values as uninitialized and restore visibility.
-        if (idx != 0 && s.opacityVersion[slot] == 0)
-            s.knobs[layerMi][knob] = 1.0f;
+        if (!s.opacityInitialized[slot]) {
+            const float stored = s.knobs[layerMi][knob];
+            if (stored < 0.0f ||
+                (idx != 0 && s.opacityVersion[slot] == 0 && stored == 0.0f))
+                s.knobs[layerMi][knob] = defaultOpacity;
+            s.opacityInitialized[slot] = 1;
+        }
 
         if (s.opacityVersion[slot] == 0)
             s.opacityVersion[slot] = globalOpacityVersion_[slot];
@@ -1390,12 +1398,19 @@ void App::setLocalLayerOpacityNorm(int sceneIdx, int slot, float norm) {
     const int layerMi = static_cast<int>(KnobMode::LayerLevel);
     scenes_[sceneIdx].knobs[layerMi][slot * 2] = norm;
     scenes_[sceneIdx].opacityVersion[slot] = globalOpacityVersion_[slot];
+    scenes_[sceneIdx].opacityInitialized[slot] = 1;
+    if (mediaTraceEnabled())
+        std::cerr << "[MediaTrace] opacity-write scope=scene scene=" << sceneIdx
+                  << " fxSlot=" << slot << " norm=" << norm << "\n";
 }
 
 void App::setGlobalLayerOpacityNorm(int slot, float norm) {
     if (slot < 0 || slot >= NUM_FX_LAYERS) return;
     globalOpacityNorm_[slot] = norm;
     ++globalOpacityVersion_[slot];
+    if (mediaTraceEnabled())
+        std::cerr << "[MediaTrace] opacity-write scope=global fxSlot=" << slot
+                  << " norm=" << norm << "\n";
 }
 
 void App::setLocalAudioGainNorm(int sceneIdx, int slot, float norm) {
@@ -1449,6 +1464,10 @@ void App::setLocalZoomNorm(int sceneIdx, int slot, float norm) {
     const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
     scenes_[sceneIdx].knobs[zoomMi][slot * 2] = norm;
     scenes_[sceneIdx].zoomVersion[slot] = globalZoomVersion_[slot];
+    if (mediaTraceEnabled())
+        std::cerr << "[MediaTrace] zoom-write scope=scene scene=" << sceneIdx
+                  << " sourceSlot=" << slot << " norm=" << norm
+                  << " factor=" << std::pow(64.0f, norm - 0.5f) << "\n";
     if (panZoomAnimating_ && sceneIdx == currentScene_) {
         const float zoom = std::pow(64.0f, norm - 0.5f);
         zoomFrom_[slot] = zoom;
@@ -1460,6 +1479,10 @@ void App::setGlobalZoomNorm(int slot, float norm) {
     if (slot < 0 || slot >= NUM_SRC_LAYERS) return;
     globalZoomNorm_[slot] = norm;
     ++globalZoomVersion_[slot];
+    if (mediaTraceEnabled())
+        std::cerr << "[MediaTrace] zoom-write scope=global sourceSlot=" << slot
+                  << " norm=" << norm << " factor="
+                  << std::pow(64.0f, norm - 0.5f) << "\n";
     if (panZoomAnimating_) {
         const float zoom = std::pow(64.0f, norm - 0.5f);
         zoomFrom_[slot] = zoom;
@@ -1886,7 +1909,6 @@ void App::onKnob(int knobIdx, float normValue, KnobMode mode) {
 void App::startPanZoomAnimation() {
     // Capture current pan/zoom values as the starting point
     const int panMi = static_cast<int>(KnobMode::ImgPan);
-    const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
     
     // Match pan/zoom ramp length to effective scene crossfade duration.
     float avgCrossfadeSpeedNorm = 0.0f;
@@ -1903,16 +1925,15 @@ void App::startPanZoomAnimation() {
         
         // Current zoom value from compositor
         zoomFrom_[slot] = compositor_.getLayerZoom(slot);
-        float zoomNorm = scenes_[currentScene_].knobs[zoomMi][slot * 2];
-        zoomTo_[slot] = zoomNorm >= 0.0f ? std::pow(64.0f, zoomNorm - 0.5f) : 1.0f;
+        const float zoomNorm = effectiveZoomNorm(currentScene_, slot);
+        zoomTo_[slot] = std::pow(64.0f, zoomNorm - 0.5f);
     }
     
     // Capture opacity from/to for each FX layer.
     const int layerMi = static_cast<int>(KnobMode::LayerLevel);
     for (int slot = 0; slot < NUM_FX_LAYERS; ++slot) {
         opacityFrom_[slot] = layers_.state(slot * 2 + 1).opacity;
-        float opNorm = scenes_[currentScene_].knobs[layerMi][slot * 2];
-        opacityTo_[slot] = (opNorm >= 0.0f) ? opNorm : effectiveLayerOpacityNorm(currentScene_, slot);
+        opacityTo_[slot] = effectiveLayerOpacityNorm(currentScene_, slot);
     }
     
     panZoomAnimTime_ = 0.0f;
@@ -1957,14 +1978,13 @@ void App::updatePanZoomAnimation(float deltaTime) {
 void App::onSceneSelect(int sceneIdx) {
     if (sceneIdx < 0 || sceneIdx >= NUM_SCENES) return;
 
-    const int prevScene = currentScene_;
-
     // Set LIF MIDI key to match the root note of the triggering scene pad.
     // Scene pads are mapped to MIDI notes starting at C2 (36), each pad is a semitone.
     // 0 = C, 1 = C#, ..., 11 = B
     lifMidiKeySemitone_ = sceneKeySemitone(sceneIdx);
 
     currentScene_ = sceneIdx;
+    compositor_.setMediaTraceScene(sceneIdx);
 
     refreshLifMidiUi();
     resetLifMidiState();
@@ -1990,23 +2010,41 @@ void App::onSceneSelect(int sceneIdx) {
     scenePressureTargetNorm_[sceneIdx] = scenePressureNorm_[sceneIdx];
 
     // Load this scene's image files into the 3 source layers.
-    // Changed paths are crossfaded; unchanged paths are still reloaded to reset playback.
     for (int slot = 0; slot < NUM_SRC_LAYERS; ++slot) {
         std::string path = resolveMediaPathForLoad(scenes_[sceneIdx].imgPaths[slot]);
         if (path != scenes_[sceneIdx].imgPaths[slot])
             scenes_[sceneIdx].imgPaths[slot] = path;
-        const std::string prevPath =
-            (prevScene >= 0 && prevScene < NUM_SCENES) ? scenes_[prevScene].imgPaths[slot] : std::string();
-        const bool changed = (path != prevPath);
-        if (!path.empty()) {
-            if (changed) {
-                // Scene-triggered image swaps use image-load crossfade (local F or global I override).
-                compositor_.setCrossfadeSpeed(slot, 0.1f + effectiveImageCrossfadeNorm(sceneIdx, slot) * 7.9f);
-                compositor_.beginCrossfade(slot);
-            }
-            // Always reload scene media so selecting a scene can reset slot playback,
-            // even when the path is unchanged from the previous scene.
-            layers_.loadMedia(slot * 2, path);
+        const int layerIdx = slot * 2;
+        const std::string loadedPath = layers_.state(layerIdx).mediaPath;
+        const bool changed = path != loadedPath;
+        if (mediaTraceEnabled() && slot == mediaTraceSlot_) {
+            mediaTracePath_ = path;
+            mediaTraceUploadPending_ = true;
+            compositor_.setMediaTraceTarget(sceneIdx, slot, path);
+        }
+
+        if (path.empty()) {
+            compositor_.setCrossfadeSpeed(slot,
+                0.1f + effectiveImageCrossfadeNorm(sceneIdx, slot) * 7.9f);
+            compositor_.beginCrossfade(slot);
+            layers_.clearMedia(layerIdx);
+            continue;
+        }
+
+        if (!layers_.loadMedia(layerIdx, path, sceneIdx)) {
+            std::cerr << "[App] Scene media failed to load; clearing layer: scene="
+                      << sceneIdx << " slot=" << slot << " path=\"" << path << "\"\n";
+            compositor_.setCrossfadeSpeed(slot,
+                0.1f + effectiveImageCrossfadeNorm(sceneIdx, slot) * 7.9f);
+            compositor_.beginCrossfade(slot);
+            layers_.clearMedia(layerIdx);
+            continue;
+        }
+
+        if (changed) {
+            compositor_.setCrossfadeSpeed(slot,
+                0.1f + effectiveImageCrossfadeNorm(sceneIdx, slot) * 7.9f);
+            compositor_.beginCrossfade(slot);
         }
     }
     mediaPickerWin_.setSlotPaths(scenes_[sceneIdx].imgPaths);
@@ -2015,6 +2053,7 @@ void App::onSceneSelect(int sceneIdx) {
     SceneState& s = scenes_[sceneIdx];
 
     ensureSceneTransformDefaults(sceneIdx);
+    ensureSceneOpacityDefaults(sceneIdx);
     ensureSceneLIFDefaults(sceneIdx);
 
     if (!s.hasData(fxMi)) {
@@ -2165,57 +2204,71 @@ void App::onKnobDrag(int knobIdx, float normValue) {
 
 // ── Image selected from media picker ──────────────────────────────────────────
 
-void App::onImageSelected(int slotIdx, const std::string& path) {
-    if (slotIdx < 0 || slotIdx >= NUM_SRC_LAYERS) return;
+bool App::onImageSelected(int slotIdx, const std::string& path) {
+    if (slotIdx < 0 || slotIdx >= NUM_SRC_LAYERS) return false;
     if (currentScene_ < 0)
         onSceneSelect(0);
 
     // Fade to Black is a dedicated empty scene; ignore media assignments there.
     if (currentScene_ == 0) {
-        scenes_[currentScene_].imgPaths[slotIdx].clear();
         std::cout << "[MediaPicker] Ignored assignment in Fade to Black scene\n";
-        saveState();
-        return;
+        return false;
     }
 
     const std::string resolvedPath = resolveMediaPathForLoad(path);
     const int layerIdx = slotIdx * 2;
     const bool samePathAsLoaded = (layers_.state(layerIdx).mediaPath == resolvedPath);
+    mediaTraceSlot_ = slotIdx;
+    mediaTracePath_ = resolvedPath;
+    mediaTraceUploadPending_ = false;
+    compositor_.setMediaTraceTarget(currentScene_, slotIdx, resolvedPath);
+    if (mediaTraceEnabled()) {
+        std::cerr << "[MediaTrace] selection scene=" << currentScene_
+                  << " sourceSlot=" << slotIdx << " layer=" << layerIdx
+                  << " resolvedPath=\"" << resolvedPath << "\""
+                  << " samePathAsLoaded=" << samePathAsLoaded
+                  << " effectiveLayerOpacity="
+                  << effectiveLayerOpacityNorm(currentScene_, slotIdx) << "\n";
+    }
 
     if (currentScene_ >= 0) {
-        scenes_[currentScene_].imgPaths[slotIdx] = resolvedPath;
-        // A newly assigned media file should start with neutral transforms.
-        const int rotateMi = static_cast<int>(KnobMode::ImgRotate);
-        const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
-        const int panMi = static_cast<int>(KnobMode::ImgPan);
-        const int evenKnob = slotIdx * 2;
-        scenes_[currentScene_].knobs[rotateMi][evenKnob] = 0.0f;
-        scenes_[currentScene_].knobs[zoomMi][evenKnob] = 0.5f;
-        scenes_[currentScene_].knobs[panMi][evenKnob] = 0.5f;
-        scenes_[currentScene_].knobs[panMi][evenKnob + 1] = 0.5f;
-        scenes_[currentScene_].zoomVersion[slotIdx] = globalZoomVersion_[slotIdx];
-
         compositor_.setCrossfadeSpeed(slotIdx,
                                       0.1f + effectiveImageCrossfadeNorm(currentScene_, slotIdx) * 7.9f);
     }
-    // Reloading the exact same file should reset playback in that slot.
-    // Only use visual crossfade when the incoming path differs.
-    if (!samePathAsLoaded)
-        compositor_.beginCrossfade(slotIdx);  // capture current frame before new image uploads
 
-    if (!layers_.loadMedia(layerIdx, resolvedPath)) {
+    if (!layers_.loadMedia(layerIdx, resolvedPath, currentScene_)) {
         std::cerr << "[MediaPicker] Failed to load media for scene=" << currentScene_
                   << " slot=" << slotIdx << " path=" << resolvedPath << "\n";
-        return;
+        return false;
     }
+    mediaTraceUploadPending_ = true;
 
-    // Apply neutral transform/opacity immediately for this slot.
+    // Capture the current GPU frame only after the replacement is known to decode.
+    // The new CPU frame is uploaded later in this frame, after this capture.
+    if (!samePathAsLoaded)
+        compositor_.beginCrossfade(slotIdx);
+
+    scenes_[currentScene_].imgPaths[slotIdx] = resolvedPath;
+    // A newly assigned media file should start with neutral transforms.
+    const int rotateMi = static_cast<int>(KnobMode::ImgRotate);
+    const int zoomMi = static_cast<int>(KnobMode::ImgZoom);
+    const int panMi = static_cast<int>(KnobMode::ImgPan);
+    const int evenKnob = slotIdx * 2;
+    scenes_[currentScene_].knobs[rotateMi][evenKnob] = 0.0f;
+    scenes_[currentScene_].knobs[zoomMi][evenKnob] = 0.5f;
+    scenes_[currentScene_].knobs[panMi][evenKnob] = 0.5f;
+    scenes_[currentScene_].knobs[panMi][evenKnob + 1] = 0.5f;
+    scenes_[currentScene_].zoomVersion[slotIdx] = globalZoomVersion_[slotIdx];
+
+    // Apply neutral image transforms immediately for this slot.
     applyKnob(slotIdx * 2, 0.0f, KnobMode::ImgRotate);
     applyKnob(slotIdx * 2, 0.5f, KnobMode::ImgZoom);
     applyKnob(slotIdx * 2, 0.5f, KnobMode::ImgPan);
     applyKnob(slotIdx * 2 + 1, 0.5f, KnobMode::ImgPan);
 
+    mediaPickerWin_.setSlotPaths(scenes_[currentScene_].imgPaths);
     saveState();  // persist immediately — don't rely on clean exit
+    return true;
 }
 
 // ── State persistence ─────────────────────────────────────────────────────────
@@ -2239,7 +2292,7 @@ void App::saveState() const {
         if (!f) { std::cerr << "[App] Could not open temp state file for writing\n"; return; }
         // Write magic + version for future-proofing
         const uint32_t magic = 0x56414345; // 'VACE'
-        const uint32_t ver   = 17;
+        const uint32_t ver   = 18;
         f.write(reinterpret_cast<const char*>(&magic), 4);
         f.write(reinterpret_cast<const char*>(&ver),   4);
         // Write all scene states (knobs + image paths)
@@ -2271,6 +2324,8 @@ void App::saveState() const {
                 f.write(reinterpret_cast<const char*>(&e), sizeof(uint8_t));
             for (float a : ps.amount)
                 f.write(reinterpret_cast<const char*>(&a), sizeof(float));
+            for (uint8_t initialized : s.opacityInitialized)
+                f.write(reinterpret_cast<const char*>(&initialized), sizeof(uint8_t));
         }
         for (const auto& mode : g_customModeIntervals)
             for (int v : mode)
@@ -2328,6 +2383,7 @@ void App::loadState() {
     // v15: custom modal scales (extended ModalScale enum)
     // v16: persists editable custom mode intervals
     // v17: persists per-scene mode auto/manual flag + tonal root
+    // v18: persists per-scene opacity initialization state
     const bool isV3 = (ver == 3);
     const bool isV4 = (ver == 4);
     const bool isV5 = (ver == 5);
@@ -2341,6 +2397,7 @@ void App::loadState() {
     const bool isV13 = (ver == 13);
     const bool isV16Plus = (ver >= 16);
     const bool isV17Plus = (ver >= 17);
+    const bool isV18Plus = (ver >= 18);
     const bool isV14Plus = (ver >= 14);
     if (!isV3 && !isV4 && !isV5 && !isV6 && !isV7 && !isV8 && !isV9 && !isV10 && !isV11 && !isV12 && !isV13 && !isV14Plus) {
         std::cerr << "[App] Ignoring incompatible state file\n";
@@ -2405,6 +2462,12 @@ void App::loadState() {
                 float a = 0.0f;
                 if (!f.read(reinterpret_cast<char*>(&a), sizeof(float))) return;
                 if (i < NUM_PRESSURE_TARGETS) pressureSceneState_[si].amount[i] = a;
+            }
+        }
+        if (isV18Plus) {
+            for (uint8_t& initialized : s.opacityInitialized) {
+                if (!f.read(reinterpret_cast<char*>(&initialized), sizeof(uint8_t))) return;
+                initialized = initialized ? 1 : 0;
             }
         }
 
@@ -2472,7 +2535,7 @@ void App::loadState() {
             if (path != scenes_[currentScene_].imgPaths[slot])
                 scenes_[currentScene_].imgPaths[slot] = path;
             if (!path.empty()) {
-                layers_.loadMedia(slot * 2, path);
+                layers_.loadMedia(slot * 2, path, currentScene_);
             }
         }
         mediaPickerWin_.setSlotPaths(scenes_[currentScene_].imgPaths);
@@ -2488,7 +2551,19 @@ void App::uploadLayers() {
     for (int li = 0; li < NUM_LAYERS; li += 2) {
         if (!layers_.consumePixelBufferUpdate(li)) continue;
         const uint8_t* px = layers_.pixelBuffer(li);
-        if (px) compositor_.uploadLayerPixels(li, px, WORK_W, WORK_H);
+        if (px) {
+            const bool uploadQueued = compositor_.uploadLayerPixels(li, px, WORK_W, WORK_H);
+            const int slot = li / 2;
+            if (mediaTraceEnabled() && mediaTraceUploadPending_ && slot == mediaTraceSlot_) {
+                std::cerr << "[MediaTrace] dirty-upload scene=" << currentScene_
+                          << " sourceSlot=" << slot << " layer=" << li
+                          << " path=\"" << mediaTracePath_ << "\""
+                          << " dimensions=" << WORK_W << "x" << WORK_H
+                          << " result=" << (uploadQueued ? "queued" : "failed") << "\n";
+                if (uploadQueued)
+                    mediaTraceUploadPending_ = false;
+            }
+        }
     }
 }
 

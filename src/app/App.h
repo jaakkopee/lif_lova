@@ -61,6 +61,7 @@ struct SceneState {
     std::array<uint32_t, NUM_SRC_LAYERS> imageCrossfadeVersion;
     std::array<uint32_t, NUM_SRC_LAYERS> sceneCrossfadeVersion;
     std::array<uint32_t, NUM_FX_LAYERS> opacityVersion;
+    std::array<uint8_t, NUM_FX_LAYERS> opacityInitialized;
     std::array<uint32_t, NUM_FX_LAYERS> audioGainVersion;
     std::array<uint32_t, NUM_SRC_LAYERS> rotationVersion;
     std::array<uint32_t, NUM_SRC_LAYERS> zoomVersion;
@@ -75,6 +76,7 @@ struct SceneState {
         imageCrossfadeVersion.fill(0);
         sceneCrossfadeVersion.fill(0);
         opacityVersion.fill(0);
+        opacityInitialized.fill(0);
         audioGainVersion.fill(0);
         rotationVersion.fill(0);
         zoomVersion.fill(0);
@@ -276,7 +278,7 @@ private:
     // Called by ControlWindow when user drags a knob
     void onKnobDrag(int knobIdx, float normValue);
     // Called by MediaPickerWindow when an image is picked for a slot
-    void onImageSelected(int slotIdx, const std::string& path);
+    bool onImageSelected(int slotIdx, const std::string& path);
 
     // ── Engine helpers ────────────────────────────────────────────────────
     // Apply one knob value to the correct engine target (no pickup, no display).
@@ -320,6 +322,9 @@ private:
     void processFrame();
     void uploadLayers();
     void syncCompositorState();
+    int mediaTraceSlot_ = -1;
+    std::string mediaTracePath_;
+    bool mediaTraceUploadPending_ = false;
 
     // ── State persistence ────────────────────────────────────────────────
     void loadState();         // reads file → restores scenes_ + applies to engine

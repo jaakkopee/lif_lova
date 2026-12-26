@@ -19,7 +19,8 @@ public:
 
     // Load a media file (image or video) into a source layer.
     // layerIdx must be even (0, 2, 4, 6).
-    bool loadMedia(int layerIdx, const std::string& path);
+    bool loadMedia(int layerIdx, const std::string& path, int sceneIndex = -1);
+    void clearMedia(int layerIdx);
 
     // Decode next video frame for all active video source layers.
     // Call once per render frame. deltaTime = seconds since last call.

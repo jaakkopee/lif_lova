@@ -33,7 +33,7 @@ public:
 
     // Upload a CPU pixel buffer (RGBA8) into layer slot idx.
     // Called each frame for video layers; less often for static images.
-    void uploadLayerPixels(int layerIdx,
+    bool uploadLayerPixels(int layerIdx,
                            const uint8_t* rgba,
                            int width, int height);
 
@@ -86,6 +86,8 @@ public:
 
     // Set how long (in seconds) a crossfade takes for a source slot (0.1–8.0).
     void setCrossfadeSpeed(int srcSlot, float seconds);
+    void setMediaTraceTarget(int sceneIndex, int srcSlot, const std::string& path);
+    void setMediaTraceScene(int sceneIndex);
 
     void resetFeedbackBuffers();
 
@@ -173,6 +175,11 @@ private:
     bool                        feedbackPrimed_[NUM_FX_LAYERS]     = {false, false, false};
     float                       crossfadeProgress_[NUM_SRC_LAYERS] = {1.0f, 1.0f, 1.0f};
     float                       crossfadeSpeed_[NUM_SRC_LAYERS]    = {1.0f, 1.0f, 1.0f};
+    int                         mediaTraceScene_ = -1;
+    int                         mediaTraceSlot_ = -1;
+    std::string                 mediaTracePath_;
+    float                       mediaTraceLastLogTime_ = -1.0f;
+    float                       mediaTraceLastProgress_ = -1.0f;
     float                       lastFrameTime_ = 0.0f;
 
     std::array<float, NUM_LAYERS>          opacity_  = {1,1,1,1,1,1};

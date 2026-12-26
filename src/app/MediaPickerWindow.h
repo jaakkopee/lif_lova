@@ -46,7 +46,7 @@ public:
     // Fired when user picks a file for a slot.
     // slotIdx 0-2 corresponds to layers 0, 2, 4.
     // path is the absolute file path.
-    std::function<void(int slotIdx, const std::string& path)> onFileSelected;
+    std::function<bool(int slotIdx, const std::string& path)> onFileSelected;
 
 private:
     sf::RenderWindow window_;

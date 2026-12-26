@@ -1,11 +1,19 @@
 # Debug Session Status
 
-Updated: 2026-12-25
+Updated: 2026-12-26
 
 ## Current status
 
 - The media-picker issue is unresolved: the user reports that the Rainbow scene
   does not visibly respond to media changes.
+- A traced comparison used `hepe sigil.png` in source slot 0 for both
+  Kaleidoscope (scene 1) and Rainbow (scene 2). Both selections resolved to the
+  same path, decoded a first frame, queued a 1920x1080 dirty upload, completed
+  the 0.1-second crossfade, and passed `finalOpacity=1` to the final blend.
+  The trace reports the active FX patch as Kaleidoscope and Rainbow,
+  respectively. Selection, decoding, upload, and zero master opacity are
+  therefore not indicated as the cause. The trace does not read back the FX
+  output or final composited pixels, so it cannot prove the visible result.
 - The picker slot label changes to the selected filename. After selection, the
   terminal prints `[App] State saved (scene=2)` and no media-load error was
   reported. This indicates the selection callback reached its successful save
@@ -18,6 +26,11 @@ Updated: 2026-12-25
   pressure mappings disabled and after waiting several seconds. Local/global
   override routing, scene persistence, and interaction with transition
   animation were adjusted, but behavior has not been confirmed fixed.
+- Follow-up report: media appears to leak across scene assignments, zoom seems
+  global, and opacity does not survive scene changes. Code inspection found
+  empty scene slots were not clearing the prior source, failed media loads
+  could leave old pixels displayed, and the opacity migration sentinel
+  overwrote local values whenever the global version was zero.
 
 ## Startup/render hang
 
@@ -40,18 +53,42 @@ during later interaction is unconfirmed.
     startup stall.
 - Earlier rendering work added changed-frame tracking, reusable Metal upload
   staging textures, and first-frame diagnostics in the compositor/app.
+- Added opt-in `LIF_MEDIA_TRACE=1` logging across media selection, decoder
+  first-frame output, dirty-buffer upload, crossfade progress, active FX patch,
+  and the final blend opacity for the traced source slot.
+- Media assignment now commits a scene path only after a valid first frame is
+  decoded; failed picks leave the prior assignment intact, and the picker label
+  changes only after success.
+- Scene changes clear empty or failed media slots instead of displaying pixels
+  left by the previously active scene.
+- Scene opacity initialization is now tracked separately and persisted in
+  state version 18, so valid local opacity values are not mistaken for
+  uninitialized defaults. Pan/zoom transitions target the effective per-scene
+  values.
 
 ## Validation
 
-- `cmake --build build --target lif_lova -j2` succeeded after the latest
-  opacity change.
+- `cmake --build build --target lif_lova -j4` succeeded after the media-trace
+  instrumentation, and the linked executable contains the `[MediaTrace]`
+  log strings. The first attempted build was considered up-to-date because
+  restored build artifacts had newer timestamps; a forced rebuild corrected
+  this. Any previously running process must be restarted to use the traced
+  executable.
 - `git diff --check` passed.
-- No automated or live GUI test has verified the Rainbow media-change behavior.
+- Live tracing verified both patch paths and the shared source/upload/opacity
+  values, but the visible Rainbow result remains unverified.
+- `cmake --build build --target lif_lova -j4` succeeded after the scene-state
+  fixes.
 
 ## Next diagnostic step
 
-Instrument one media selection end-to-end with scene index, source slot,
-resolved path, decoder first-frame result, dirty-buffer upload, crossfade
-progress, and effective opacity. Compare the Rainbow result with Kaleidoscope
-to determine whether the problem is in selection/loading, upload, or final
-layer compositing. Avoid inferring success from the picker label alone.
+If the Rainbow image still appears unchanged despite these successful handoffs,
+the next step is to observe or read back the FX/output pixels. `composite`
+reports the active FX patch, crossfade progress, and master opacity, while the
+final shader uses `finalOpacity * fxOutputAlpha`; current trace does not measure
+`fxOutputAlpha` or the displayed output.
+
+For zoom, local mode is `Z`; `Shift+Z` and Shift Lock plus `Z` activate the
+global override. Verify Shift Lock is off when testing per-scene zoom;
+`[MediaTrace] zoom-write scope=...` and `opacity-write scope=...` now report
+which state was actually changed.

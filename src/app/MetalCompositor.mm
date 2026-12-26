@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 
 namespace {
@@ -21,6 +22,11 @@ LIFNetwork::Topology topologyFromParam(float value) {
 
 bool isLIFPatch(FxPatchId patch) {
     return patch == FxPatchId::LIFModulate || patch == FxPatchId::LIFReplace;
+}
+
+bool mediaTraceEnabled() {
+    const char* value = std::getenv("LIF_MEDIA_TRACE");
+    return value && std::string(value) == "1";
 }
 }
 
@@ -159,12 +165,12 @@ id<MTLComputePipelineState> MetalCompositor::makePSO(NSString* kernelName) {
 
 // ── upload ────────────────────────────────────────────────────────────────────
 
-void MetalCompositor::uploadLayerPixels(int layerIdx,
-                                         const uint8_t* rgba,
-                                         int width, int height) {
+bool MetalCompositor::uploadLayerPixels(int layerIdx,
+                                        const uint8_t* rgba,
+                                        int width, int height) {
     assert(layerIdx >= 0 && layerIdx < NUM_LAYERS);
     id<MTLTexture> tex = layerTex_[layerIdx];
-    if (!tex || !rgba || width <= 0 || height <= 0) return;
+    if (!tex || !rgba || width <= 0 || height <= 0) return false;
 
     id<MTLTexture> staging = uploadStagingTex_[layerIdx];
     if (!staging || uploadStagingWidths_[layerIdx] != width ||
@@ -179,7 +185,7 @@ void MetalCompositor::uploadLayerPixels(int layerIdx,
         staging = [device_ newTextureWithDescriptor:desc];
         if (!staging) {
             NSLog(@"[Metal] Cannot create upload staging texture for layer %d", layerIdx);
-            return;
+            return false;
         }
         uploadStagingTex_[layerIdx] = staging;
         uploadStagingWidths_[layerIdx] = width;
@@ -199,6 +205,7 @@ void MetalCompositor::uploadLayerPixels(int layerIdx,
        destinationOrigin:MTLOriginMake(0, 0, 0)];
     [blit endEncoding];
     [cmd commit];
+    return true;
 }
 
 // ── state setters ─────────────────────────────────────────────────────────────
@@ -304,11 +311,30 @@ void MetalCompositor::beginCrossfade(int srcSlot) {
     [cmd commit];
     [cmd waitUntilCompleted];
     crossfadeProgress_[srcSlot] = 0.0f;
+    if (srcSlot == mediaTraceSlot_)
+        mediaTraceLastProgress_ = 0.0f;
+    if (mediaTraceEnabled() && srcSlot == mediaTraceSlot_) {
+        std::cerr << "[MediaTrace] crossfade-start scene=" << mediaTraceScene_
+                  << " sourceSlot=" << srcSlot << " path=\"" << mediaTracePath_
+                  << "\" durationSeconds=" << crossfadeSpeed_[srcSlot] << "\n";
+    }
 }
 
 void MetalCompositor::setCrossfadeSpeed(int srcSlot, float seconds) {
     assert(srcSlot >= 0 && srcSlot < NUM_SRC_LAYERS);
     crossfadeSpeed_[srcSlot] = std::max(seconds, 0.05f);
+}
+
+void MetalCompositor::setMediaTraceTarget(int sceneIndex, int srcSlot, const std::string& path) {
+    mediaTraceScene_ = sceneIndex;
+    mediaTraceSlot_ = srcSlot;
+    mediaTracePath_ = path;
+    mediaTraceLastLogTime_ = -1.0f;
+    mediaTraceLastProgress_ = -1.0f;
+}
+
+void MetalCompositor::setMediaTraceScene(int sceneIndex) {
+    mediaTraceScene_ = sceneIndex;
 }
 
 void MetalCompositor::resetFeedbackBuffers() {
@@ -656,6 +682,23 @@ bool MetalCompositor::composite(std::vector<uint8_t>& outRGBA) {
             [enc dispatchThreadgroups:threadGroups threadsPerThreadgroup:threads];
             [enc endEncoding];
             srcTex = crossfadeBlendTex_[slot];
+        }
+        const bool traceCrossfadeCompleted =
+            slot == mediaTraceSlot_ && mediaTraceLastProgress_ < 1.0f &&
+            crossfadeProgress_[slot] >= 1.0f;
+        if (mediaTraceEnabled() && slot == mediaTraceSlot_ &&
+            (mediaTraceLastLogTime_ < 0.0f ||
+             (crossfadeProgress_[slot] < 1.0f &&
+              now - mediaTraceLastLogTime_ >= 0.25f) ||
+             traceCrossfadeCompleted)) {
+            std::cerr << "[MediaTrace] composite scene=" << mediaTraceScene_
+                      << " sourceSlot=" << slot << " path=\"" << mediaTracePath_
+                      << "\" fx=" << fxPatchName(patches_[slot])
+                      << " crossfadeProgress=" << crossfadeProgress_[slot]
+                      << " finalOpacity=" << opacity_[li]
+                      << " effectiveAlphaRule=finalOpacity*fxOutputAlpha\n";
+            mediaTraceLastLogTime_ = now;
+            mediaTraceLastProgress_ = crossfadeProgress_[slot];
         }
 
         // 1. Rotation pre-pass

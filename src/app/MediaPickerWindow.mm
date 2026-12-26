@@ -105,12 +105,13 @@ void MediaPickerWindow::buildGui(int width, int height) {
                 fileList_.push_back(picked);
                 rebuildFileList();
             }
-            // Assign to active slot
-            if (onFileSelected) onFileSelected(activeSlot_, picked);
-            // Update slot button label
-            fs::path p(picked);
-            slotButtons_[activeSlot_]->setText(
-                "Slot " + std::to_string(activeSlot_ + 1) + ": " + p.filename().string());
+            const int slot = activeSlot_;
+            const bool assigned = onFileSelected && onFileSelected(slot, picked);
+            if (assigned) {
+                fs::path p(picked);
+                slotButtons_[slot]->setText(
+                    "Slot " + std::to_string(slot + 1) + ": " + p.filename().string());
+            }
         }
     });
     gui_.add(browseButton_);
@@ -244,10 +245,13 @@ void MediaPickerWindow::rebuildFileList() {
 
         // Capture by value
         row->onPress([this, path]{
-            if (onFileSelected) onFileSelected(activeSlot_, path);
-            fs::path p(path);
-            slotButtons_[activeSlot_]->setText(
-                "Slot " + std::to_string(activeSlot_ + 1) + ": " + p.filename().string());
+            const int slot = activeSlot_;
+            const bool assigned = onFileSelected && onFileSelected(slot, path);
+            if (assigned) {
+                fs::path p(path);
+                slotButtons_[slot]->setText(
+                    "Slot " + std::to_string(slot + 1) + ": " + p.filename().string());
+            }
         });
         filePanel_->add(row);
     }
